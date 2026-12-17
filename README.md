@@ -103,9 +103,23 @@ sudo pacman -S --needed quickshell hyprland uwsm jq socat curl inotify-tools gum
 git clone https://github.com/alpaltintas319/morpher ~/.config/morpher
 ```
 
+The folder must be exactly `~/.config/morpher`; several scripts expect it there.
+
 1. Put `~/.config/morpher/scripts` on your `PATH` and set `MORPHER_PATH=$HOME/.config/morpher`
    (for uwsm sessions: `~/.config/uwsm/env`).
-2. Start `morpher-shell-launch` from your Hyprland autostart (Lua config: `hl.exec_cmd("morpher-shell-launch")`).
+2. Always start the shell with `morpher-shell-launch`, never with `quickshell` directly: the launcher
+   sets `MORPHER_SHELL_ROOT` and puts `scripts/` on the shell's `PATH`, and without them the modules
+   are not found. Try it once from a terminal before adding it to autostart (closing that terminal
+   closes the shell):
+
+   ```sh
+   ~/.config/morpher/scripts/morpher-shell-launch
+   ```
+
+   Then start it from your Hyprland autostart, with the full path:
+
+   - `hyprland.lua`: `hl.exec_cmd(os.getenv("HOME") .. "/.config/morpher/scripts/morpher-shell-launch")`
+   - `hyprland.conf`: `exec-once = ~/.config/morpher/scripts/morpher-shell-launch`
 3. Pick a theme once, which also writes the colour files the shell reads: `morpher-theme-set nord`
    (`ls ~/.config/morpher/settings/themes` lists them).
 4. Bind keys to its commands, for example:
@@ -147,6 +161,23 @@ These parts need something outside this repo:
 - **Wallpapers are not included.** Put images in `settings/wallpapers/<theme>/`.
 - **My own hooks:** `settings/hooks/theme-set` (Spotify/Spicetify recolour) and
   `settings/hooks/theme-set.d/10-owe-sync` are personal. Delete them or rename them to `.sample`.
+
+**If you get a plain full-width bar instead of the notch**
+
+The shell was most likely started without `morpher-shell-launch`.
+
+1. Stop every running copy. Stop the launcher first, otherwise it starts the shell again:
+
+   ```sh
+   pkill -f morpher-shell-launch; pkill -x quickshell; pkill -x qs
+   ```
+
+   This also closes any other Quickshell config you have running.
+2. Start it again: `~/.config/morpher/scripts/morpher-shell-launch`
+3. Still a bar? Read the log: `journalctl -t morpher-shell -b`
+
+`morpher-shell-restart` starts the shell through a Lua-style `hyprctl` command, so it may not work
+with `hyprland.conf`; restart with steps 1–2 there instead.
 
 ## Credits
 
