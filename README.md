@@ -64,17 +64,38 @@ activities, a control center and full panels, instead of a bar with separate pop
 ## Requirements
 
 Tested on my own machine only: Arch Linux, **Hyprland 0.57** (Lua config), **Quickshell 0.3.2**.
+Package names below are Arch's; everything is in the official repos except `mpvpaper` (AUR).
 
-- Fonts: Inter and a Nerd Font
-- Core tools: `jq`, `uwsm`, `libnotify`, `wl-clipboard`, `curl`, `inotify-tools`, `gum`
-- Per feature (optional): `grim` + `slurp` (capture), `gpu-screen-recorder`, `tesseract` (OCR), `zbar` + `qrencode` (QR),
-  `hyprpicker`, `hyprsunset`, `brightnessctl`, `networkmanager`, `bluez-utils`, `upower`, `power-profiles-daemon`,
-  `kdeconnect` + `android-tools` (phone), `libqalculate`, `mpvpaper`, `ffmpeg`, `imagemagick`
+**Needed to run**
+
+```sh
+sudo pacman -S --needed quickshell hyprland uwsm jq socat curl inotify-tools gum libnotify \
+  wl-clipboard python python-pillow pipewire wireplumber libpulse xdg-terminal-exec \
+  inter-font ttf-jetbrains-mono-nerd
+```
+
+**Per feature** (a feature whose tool is missing just doesn't work; the rest of the shell is fine)
+
+| Feature | Packages |
+|---|---|
+| Screenshots, colour picker | `grim` `slurp` `hyprpicker` |
+| Screen recording | `gpu-screen-recorder` |
+| Text from screen (OCR), QR codes | `tesseract` `tesseract-data-eng` `zbar` `qrencode` |
+| Wi-Fi, Bluetooth | `networkmanager` `iw` `bluez-utils` |
+| Battery, power profiles | `upower` `power-profiles-daemon` |
+| Brightness (laptop / external monitor) | `brightnessctl` `ddcutil` |
+| Night light | `hyprsunset` |
+| Music visualiser | `cava` |
+| Phone calls | `kdeconnect` `android-tools` |
+| Calculator unit conversion | `libqalculate` |
+| Paste from clipboard history / emoji insert | `wtype` |
+| Animated wallpapers | `mpvpaper` (AUR) `ffmpeg` `imagemagick` |
+| Update activity, terminal launchers | `tmux` |
 
 ## Install
 
-> Morpher is my daily desktop, not a packaged product yet: it expects a Hyprland config that binds its
-> keys. The steps below are what it needs; there is no installer.
+> Morpher is my daily desktop, not a packaged product: there is no installer, and the notes below list
+> what you have to set up yourself.
 
 ```sh
 git clone https://github.com/alpaltintas319/morpher ~/.config/morpher
@@ -83,7 +104,9 @@ git clone https://github.com/alpaltintas319/morpher ~/.config/morpher
 1. Put `~/.config/morpher/scripts` on your `PATH` and set `MORPHER_PATH=$HOME/.config/morpher`
    (for uwsm sessions: `~/.config/uwsm/env`).
 2. Start `morpher-shell-launch` from your Hyprland autostart (Lua config: `hl.exec_cmd("morpher-shell-launch")`).
-3. Bind keys to its commands, for example:
+3. Pick a theme once, which also writes the colour files the shell reads: `morpher-theme-set nord`
+   (`ls ~/.config/morpher/settings/themes` lists them).
+4. Bind keys to its commands, for example:
 
    | Key | Command |
    |---|---|
@@ -92,7 +115,36 @@ git clone https://github.com/alpaltintas319/morpher ~/.config/morpher
    | Super + Ctrl + C | `morpher-menu toggle capture` |
    | Super + scroll | `morpher-shell notch browse back` / `forward` |
 
+   `morpher-menu toggle <id>` opens any menu in `settings/menu.jsonc`; `morpher-shell <target> <method>`
+   reaches the rest.
+
 `morpher-shell-restart` reloads the shell after changes.
+
+### Setup notes
+
+These parts need something outside this repo:
+
+- **Lock screen:** it checks the password through the PAM service `morpher-lock-password` and refuses
+  to lock without it. The one I use, as `/etc/pam.d/morpher-lock-password`:
+
+  ```
+  #%PAM-1.0
+  auth       required                    pam_faillock.so preauth silent deny=10 unlock_time=120
+  -auth      [success=2 default=ignore]  pam_systemd_home.so
+  auth       [success=1 default=bad]     pam_unix.so try_first_pass nullok
+  auth       [default=die]               pam_faillock.so authfail deny=10 unlock_time=120
+  auth       optional                    pam_permit.so
+  auth       required                    pam_env.so
+  auth       required                    pam_faillock.so authsucc
+  account    include                     system-local-login
+  ```
+- **Browser colours:** theme switches recolour Chromium-based browsers through a root helper,
+  `morpher-theme-set-browser-policy`, that is not included. Without it the rest of the theme switch works.
+- **Not included:** `morpher-about` (the About entry) and `morpher-audio-bt-profiles`
+  (the Bluetooth audio format picker in the audio panel); those two entries won't work.
+- **Wallpapers are not included.** Put images in `settings/wallpapers/<theme>/`.
+- **My own hooks:** `settings/hooks/theme-set` (Spotify/Spicetify recolour) and
+  `settings/hooks/theme-set.d/10-owe-sync` are personal. Delete them or rename them to `.sample`.
 
 ## Credits
 
