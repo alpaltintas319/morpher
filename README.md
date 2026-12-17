@@ -64,7 +64,7 @@ activities, a control center and full panels, instead of a bar with separate pop
 ## Requirements
 
 Tested on my own machine only: Arch Linux, **Hyprland 0.57** (Lua config), **Quickshell 0.3.2**.
-Package names below are Arch's; everything is in the official repos except `mpvpaper` (AUR).
+Package names below are Arch's; everything is in the official repos except `mpvpaper` and `ookla-speedtest-bin` (AUR).
 
 **Needed to run**
 
@@ -91,6 +91,8 @@ sudo pacman -S --needed quickshell hyprland uwsm jq socat curl inotify-tools gum
 | Paste from clipboard history / emoji insert | `wtype` |
 | Animated wallpapers | `mpvpaper` (AUR) `ffmpeg` `imagemagick` |
 | Update activity, terminal launchers | `tmux` |
+| File picker (share a file, add to the shelf) | `python-gobject` `xdg-desktop-portal` |
+| Network speed test | `ookla-speedtest-bin` (AUR) |
 
 ## Install
 
