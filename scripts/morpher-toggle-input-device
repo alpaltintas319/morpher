@@ -1,0 +1,36 @@
+#!/bin/bash
+# morpher:summary=Turn a Hyprland input device on, off, toggle it, or cycle it
+# morpher:args=<touchpad> [on|off|toggle|cycle]
+# morpher:hidden=true
+usage() { echo "Usage: morpher-toggle-input-device <touchpad> [on|off|toggle|cycle]" >&2; exit 1; }
+[[ ${1:-} == touchpad ]] || usage
+kind=$1 action=${2:-toggle}
+# "off" survives reloads: the hypr config (disabled-input-device.lua) reads this
+# file. The name comes from the hardware, so it is stored as data, never code.
+remembered=~/.local/state/morpher/toggles/hypr/$kind-disabled-name
+device=$(morpher-hw-$kind)
+need_device() {
+  [[ -n $device ]] || { echo "No $kind device found" >&2; exit 1; }
+  [[ $device != *[[:cntrl:]]* ]] || { echo "Invalid $kind device name" >&2; exit 1; }
+}
+set_enabled() {
+  morpher-compositor device-enabled "$device" "$1"
+}
+enable() {
+  rm -f "$remembered"   # first, so a device that lost its name can't stay stuck off
+  need_device; set_enabled true
+  morpher-osd -i touchpad -m "Touchpad enabled"
+}
+disable() {
+  need_device; set_enabled false
+  mkdir -p "${remembered%/*}" && echo "$device" >"$remembered"
+  morpher-osd -i touchpad -m "Touchpad disabled"
+}
+case $action in
+  on) enable ;;
+  off) disable ;;
+  # off+on makes libinput let go of a stuck button/drag; a user-disabled one stays off
+  cycle) [[ -f $remembered ]] || { need_device; set_enabled false; set_enabled true; } ;;
+  toggle) if [[ -f $remembered ]]; then enable; else disable; fi ;;
+  *) usage ;;
+esac

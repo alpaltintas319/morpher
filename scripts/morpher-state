@@ -1,0 +1,13 @@
+#!/bin/bash
+# morpher:summary=Set or clear a flag file in ~/.local/state/morpher
+# morpher:args=set <name> | clear <name-or-glob>
+dir=~/.local/state/morpher
+case $1 in
+  set)
+    [[ -n $2 && $2 != */* && $2 != . && $2 != .. ]] || { echo "morpher-state: bad name '$2'" >&2; exit 2; }
+    mkdir -p "$dir" && touch "$dir/$2" ;;
+  clear)
+    [[ -n $2 ]] || { echo "usage: morpher-state clear <name-or-glob>" >&2; exit 1; }
+    find "$dir" -maxdepth 1 -type f -name "$2" -delete ;;
+  *) echo "usage: morpher-state set|clear <name>" >&2; exit 1 ;;
+esac

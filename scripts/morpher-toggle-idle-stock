@@ -1,0 +1,26 @@
+#!/bin/bash
+# morpher:summary=Toggle idle behavior so the system either idles normally or stays awake
+# morpher:group=toggle
+# morpher:args=[toggle|stay-awake|allow-idle|status]
+# morpher:examples=morpher toggle idle | morpher toggle idle stay-awake | morpher-toggle-idle-stock --status
+# Stay-awake = the indicators/stay-awake flag file. Prints the new idle state
+# (enabled/disabled), or with status the indicator JSON.
+
+dir=$HOME/.local/state/morpher/indicators
+flag=$dir/stay-awake
+awake() { mkdir -p "$dir"; touch "$flag"; }
+idle() { rm -f "$flag"; }
+case ${1:-toggle} in
+  toggle) [[ -f $flag ]] && idle || awake ;;
+  stay-awake | awake | on) awake ;;
+  allow-idle | idle | off) idle ;;
+  status | --status)
+    if [[ -f $flag ]]; then
+      echo '{"enabled":true,"class":"enabled","tooltip":"Allow Idle Lock & Screensaver"}'
+    else
+      echo '{"enabled":false,"class":"disabled","tooltip":"Stay Awake"}'
+    fi
+    exit 0 ;;
+  *) echo "Usage: morpher-toggle-idle-stock [toggle|stay-awake|allow-idle|status]" >&2; exit 1 ;;
+esac
+[[ -f $flag ]] && echo disabled || echo enabled

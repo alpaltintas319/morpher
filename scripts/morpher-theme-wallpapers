@@ -1,0 +1,14 @@
+#!/bin/bash
+# morpher:summary=Print the folder a theme's wallpapers live in
+# morpher:args=<theme>
+# morpher:hidden=true
+# settings/wallpapers/<theme>/; while that has no picture or video, the applied
+# theme's own backgrounds/ (a theme installed later may bring some).
+dir=$HOME/.config/morpher/settings/wallpapers/$1
+if [[ -n $1 ]] && find -L "$dir" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' \
+  -o -iname '*.bmp' -o -iname '*.webp' -o -iname '*.avif' -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' \
+  -o -iname '*.mkv' -o -iname '*.avi' \) -print -quit 2>/dev/null | grep -q .; then
+  echo "$dir"
+else
+  echo "$HOME/.local/state/morpher/current/theme/backgrounds"
+fi

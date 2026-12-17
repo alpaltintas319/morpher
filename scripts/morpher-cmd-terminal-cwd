@@ -1,0 +1,18 @@
+#!/bin/bash
+# morpher:summary=Print the folder the focused terminal's shell is in ($HOME if unknown)
+# morpher:args=[terminal-pid]
+term=${1:-$(morpher-compositor active-window | jq -r '.pid')}
+# the shell is the terminal's newest child; only trust it if it leads its own
+# session on a tty and is a login shell from /etc/shells
+shell=0
+for kids in /proc/"$term"/task/*/children; do
+  for kid in $(<"$kids"); do (( kid > shell )) && shell=$kid; done
+done 2>/dev/null
+cwd=
+if (( shell )) && read -r stat 2>/dev/null <"/proc/$shell/stat"; then
+  read -r _ _ _ session tty _ <<<"${stat##*) }"
+  if (( session == shell && tty != 0 )) && grep -Fqsx "$(readlink -f /proc/$shell/exe)" /etc/shells; then
+    cwd=$(readlink -f "/proc/$shell/cwd")
+  fi
+fi
+[[ -d $cwd ]] && echo "$cwd" || echo "$HOME"

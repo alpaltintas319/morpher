@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Succeed when a Hyprland toggle is on
+[[ -f ~/.local/state/morpher/toggles/hypr/$1.lua ]]

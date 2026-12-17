@@ -1,0 +1,4 @@
+#!/bin/bash
+# morpher:summary=Make running terminals reload their config
+pgrep -x ghostty >/dev/null && killall -SIGUSR2 ghostty
+exit 0

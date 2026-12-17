@@ -1,0 +1,43 @@
+#!/bin/bash
+# morpher:summary=Enable, disable, toggle, or recover the internal laptop display
+# morpher:args=<on|off|toggle|recover>
+
+flag=$HOME/.local/state/morpher/toggles/hypr/internal-monitor-disable.lua
+internal=$(morpher-hyprland-monitor-laptop)
+note() { morpher-notification-send -g 󰍹 "$1"; }
+disabled() { morpher-hyprland-toggle-enabled internal-monitor-disable; }
+wake() { hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null 2>&1 || true; }
+
+on() {
+  if disabled; then
+    morpher-hyprland-toggle internal-monitor-disable off
+    note "Laptop display enabled"
+  fi
+  wake
+}
+
+off() {
+  [[ -n $internal ]] || { note "No laptop display found"; exit 1; }
+  # the name goes into generated Lua: only a plain connector name may pass
+  [[ $internal =~ ^[A-Za-z0-9._-]+$ ]] || { note "Refusing unsafe monitor name"; exit 1; }
+  morpher-hyprland-monitor-external-active || { note "Can't disable the only active display"; exit 1; }
+  if ! disabled && morpher-hyprland-toggle-disabled internal-monitor-mirror; then
+    printf 'hl.monitor({ output = "%s", disabled = true })\n' "$internal" >"$flag"
+    note "Laptop display disabled"
+    morpher-restart-hyprctl
+  fi
+}
+
+case ${1:-} in
+  on) on ;;
+  off) off ;;
+  toggle) if disabled; then on; else off; fi ;;
+  # runs from the clamshell watcher every few seconds: a no-op unless it really
+  # re-enables the panel (a stray wake undoes lock blanking and flashes on resume)
+  recover)
+    morpher-hyprland-monitor-external-active && exit 0
+    disabled || exit 0
+    morpher-hyprland-toggle internal-monitor-disable off
+    wake ;;
+  *) echo "Usage: $(basename "$0") {on|off|toggle|recover}" >&2; exit 1 ;;
+esac

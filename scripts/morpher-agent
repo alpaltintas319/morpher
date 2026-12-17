@@ -1,0 +1,65 @@
+#!/bin/bash
+# morpher:summary=Launch the default coding agent in a terminal
+# morpher:args=[--inline] [--pick]
+# morpher:examples=morpher agent | morpher agent --inline
+# --inline: run in this terminal; --pick: no default yet -> open the picker instead of an error
+
+inline=0 pick=0
+for arg; do
+  case $arg in
+    --inline) inline=1 ;;
+    --pick) pick=1 ;;
+    *) echo "Unexpected argument: $arg" >&2; exit 1 ;;
+  esac
+done
+
+# agents won't remember trust for $HOME, so keybind/menu launches start in ~/Work
+[[ $PWD == "$HOME" && -d $HOME/Work ]] && cd "$HOME/Work"
+
+agent=$(morpher-default-agent)
+if [[ -z $agent ]]; then
+  (( pick )) && exec morpher-menu summon settings.apps.agent
+  echo "Choose default agent with: morpher default agent <name>" >&2
+  exit 1
+fi
+if morpher-cmd-missing "$agent"; then
+  echo "$agent is not installed. Choose an installed agent with: morpher default agent <name>" >&2
+  exit 1
+fi
+
+# launched unattended, so each starts with its own "don't stop to ask" flag
+case $agent in
+  claude) cmd=(claude --permission-mode auto) ;;
+  agy) cmd=(agy --dangerously-skip-permissions) ;;
+  codex) cmd=(codex --approve-for-me) ;;
+  opencode) cmd=(opencode --auto) ;;
+  kilo) cmd=(kilo --auto) ;;
+  copilot) cmd=(copilot --allow-all) ;;
+  crush | cursor-agent) cmd=("$agent" --yolo) ;;
+  hermes | kimi | qwen | commandcode) cmd=("$agent" --yolo) ;;
+  grok) cmd=(grok --permission-mode bypassPermissions) ;;
+  muse) cmd=(muse --approval-mode never) ;;
+  omp) cmd=(omp --auto-approve) ;;
+  ori) cmd=(ori code) ;;
+  pi | mcode | freebuff) cmd=("$agent") ;;
+  dsh) cmd=(env DSH_PERMISSION_MODE=danger-full-access dsh web) ;;
+  kiro-cli) cmd=(kiro-cli chat --trust-all-tools) ;;
+  devin) cmd=(devin --permission-mode dangerous --respect-workspace-trust false) ;;
+  amp) cmd=(amp --dangerously-allow-all) ;;
+  *) echo "Unsupported default agent: $agent" >&2; exit 1 ;;
+esac
+[[ $agent == cursor-agent ]] && cmd+=(--trust)
+
+# The user's own install in ~/.local/bin beats mise's lazy shim earlier on PATH, unless it is
+# just a mise wrapper (runs `mise use` / `mise x`) or mise has installed its own copy already.
+own=$HOME/.local/bin/$agent
+if [[ -f $own && -x $own ]] && ! { [[ ! -L $own ]] && head -c 4096 "$own" | grep -qaE 'mise (use|x) '; } &&
+  ! MISE_OFFLINE=1 mise which "$agent" &>/dev/null; then
+  for i in "${!cmd[@]}"; do
+    [[ ${cmd[i]} == "$agent" ]] && { cmd[i]=$own; break; }
+  done
+fi
+
+(( inline )) && exec "${cmd[@]}"
+# one app-id for every agent window, for window rules
+exec morpher-launch-tui --app-id=org.morpher.agent "${cmd[@]}"

@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Succeed when a Hyprland toggle is off
+! morpher-hyprland-toggle-enabled "$1"

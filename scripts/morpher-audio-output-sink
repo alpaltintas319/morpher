@@ -1,0 +1,4 @@
+#!/bin/bash
+# morpher:summary=Print the sink whose volume a given output (default: the default sink) uses
+# No effect chains (EasyEffects) here, so every output is its own sink.
+printf '%s\n' "${1:-$(pactl get-default-sink 2>/dev/null)}"

@@ -1,0 +1,4 @@
+#!/bin/bash
+# morpher:summary=Turn the touchpad on, off, or toggle it
+# morpher:args=[on|off|toggle]
+exec morpher-toggle-input-device touchpad "${1:-toggle}"

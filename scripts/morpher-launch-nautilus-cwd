@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Open Files in the focused terminal's folder
+exec morpher-launch-nautilus "$(morpher-cmd-terminal-cwd)"

@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Run a terminal program in its own terminal window (app id org.morpher.<name>)
+# morpher:args=[--app-id=<id>] <command> [args...]
+if [[ ${1:-} == --app-id=* ]]; then id=${1#--app-id=}; shift; else id=org.morpher.$(basename "$1"); fi
+exec setsid uwsm-app -- xdg-terminal-exec --app-id="$id" -e "$1" "${@:2}"

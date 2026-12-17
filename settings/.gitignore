@@ -1,0 +1,10 @@
+*.bak
+*.bak.*
+# wallpapers: big, and not mine to publish
+wallpapers/
+themes/*/backgrounds/
+# themes cloned from other people's git repos (reinstall from their source)
+themes/gold-rush/
+themes/lain-morpher/
+themes/neovoid/
+themes/nes/

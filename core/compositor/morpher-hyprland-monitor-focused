@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Print the focused monitor's name
+hyprctl monitors -j | jq -r '.[] | select(.focused).name'

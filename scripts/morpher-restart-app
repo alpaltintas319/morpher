@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Kill an app by its exact process name and start it again
+# morpher:args=<app> [args...]
+pkill -x -- "$1"
+setsid uwsm-app -- "$@" >/dev/null 2>&1 &

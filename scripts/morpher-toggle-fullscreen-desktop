@@ -1,0 +1,4 @@
+#!/bin/bash
+# morpher:summary=Full screen desktop: window gaps off/on
+# morpher:args=[toggle|on|off]
+exec morpher-hyprland-toggle window-no-gaps "${1:-toggle}"

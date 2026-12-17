@@ -1,0 +1,62 @@
+#!/bin/bash
+# morpher:summary=Print the internet connection for the shell (tab-separated)
+# morpher:args=[--verbose]
+# plain:     wifi<TAB>name<TAB>signal%<TAB>MHz | ethernet<TAB>device | disconnected
+# --verbose: key<TAB>value lines (address, gateway, traffic, link, pings)
+probe=1.1.1.1
+route_dev() { ip route get "$probe" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
+ping_ms() { LC_ALL=C ping -n -c 1 -W 1 "$1" 2>/dev/null | awk -F'time[=<]' '/time[=<]/ { split($2, p, " "); print p[1]; exit }'; }
+
+status() {
+  local dev nm
+  dev=$(route_dev)
+  [[ -n $dev ]] || { printf 'disconnected\t\t\t\n'; return; }
+  [[ -d /sys/class/net/$dev/wireless ]] || { printf 'ethernet\t%s\t\t\n' "$dev"; return; }
+  nm=$(nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION dev show "$dev" 2>/dev/null)
+  [[ $(awk -F: '$1 == "GENERAL.STATE" { print $2; exit }' <<<"$nm") == 100* ]] || { printf 'disconnected\t\t\t\n'; return; }
+  printf 'wifi\t%s\t%s\t%s\n' \
+    "$(awk -F: '$1 == "GENERAL.CONNECTION" { print $2; exit }' <<<"$nm" | grep . || echo "$dev")" \
+    "$(nmcli -t -f IN-USE,SIGNAL dev wifi list ifname "$dev" --rescan no 2>/dev/null | awk -F: '$1 == "*" { print $2; exit }')" \
+    "$(iw dev "$dev" link 2>/dev/null | awk '/freq:/ { print $2; exit }')"
+}
+
+verbose() {
+  local route dev gw link stats
+  route=$(ip -j route get "$probe" 2>/dev/null)
+  dev=$(jq -r '.[0].dev // ""' <<<"$route" 2>/dev/null)
+  [[ -n $dev ]] || return
+  gw=$(jq -r '.[0].gateway // ""' <<<"$route")
+  printf 'iface\t%s\nip\t%s\nprefix\t%s\ngateway\t%s\n' "$dev" "$(jq -r '.[0].prefsrc // ""' <<<"$route")" \
+    "$(ip -j addr show "$dev" 2>/dev/null | jq -r 'first(.[0].addr_info[]? | select(.family == "inet") | .prefixlen) // ""')" "$gw"
+  stats=/sys/class/net/$dev/statistics
+  [[ -r $stats/rx_bytes ]] && printf 'rx_bytes\t%s\n' "$(<"$stats/rx_bytes")"
+  [[ -r $stats/tx_bytes ]] && printf 'tx_bytes\t%s\n' "$(<"$stats/tx_bytes")"
+  if [[ -d /sys/class/net/$dev/wireless ]]; then
+    printf 'type\twifi\n'
+    link=$(iw dev "$dev" link 2>/dev/null)
+    [[ -n $link ]] && awk '
+      /SSID:/ && !s { sub(/.*SSID: /, ""); ssid = $0; s = 1 }
+      /signal:/ && !g { sig = $2; g = 1 }
+      /freq:/ && !f { freq = $2; f = 1 }
+      /tx bitrate:/ && !b { rate = $3 " " $4; b = 1 }
+      END { printf "ssid\t%s\nsignal_dbm\t%s\nfreq\t%s\nbitrate\t%s\n", ssid, sig, freq, (b ? rate : " ") }' <<<"$link"
+  else
+    printf 'type\tethernet\n'
+    [[ -r /sys/class/net/$dev/speed ]] && printf 'speed\t%s\n' "$(cat "/sys/class/net/$dev/speed")"
+    [[ -r /sys/class/net/$dev/duplex ]] && printf 'duplex\t%s\n' "$(cat "/sys/class/net/$dev/duplex")"
+  fi
+  # both pings at once, printed router first
+  local dir; dir=$(mktemp -d) || return
+  [[ -n $gw ]] && ping_ms "$gw" >"$dir/router" &
+  ping_ms "$probe" >"$dir/internet" &
+  wait
+  [[ -n $gw ]] && printf 'router_ping_ms\t%s\n' "$(<"$dir/router")"
+  printf 'internet_ping_ms\t%s\n' "$(<"$dir/internet")"
+  rm -rf "$dir"
+}
+
+case ${1:-} in
+  "") status ;;
+  --verbose) verbose ;;
+  *) echo "usage: morpher-network-status [--verbose]" >&2; exit 2 ;;
+esac

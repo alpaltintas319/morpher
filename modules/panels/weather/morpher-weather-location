@@ -1,0 +1,21 @@
+#!/bin/bash
+# morpher:summary=Show or set the weather location
+# morpher:args=[--set <name> [lat,lon] | --clear]
+# Stored in ~/.local/state/morpher/settings/weather.json as {name, latitude,
+# longitude}; coordinates make the weather exact, a name alone works too.
+# Nothing set: nothing is printed (no IP lookup on a web service).
+file=~/.local/state/morpher/settings/weather.json
+case ${1:-} in
+  "") [[ -f $file ]] && jq -r '.name // "" | if type == "string" then . else "" end | select(. != "")' "$file" 2>/dev/null ;;
+  --set)
+    [[ -n ${2:-} ]] || { echo "Usage: morpher-weather-location --set <name> [lat,lon]" >&2; exit 1; }
+    if [[ -n ${3:-} ]]; then
+      [[ $3 =~ ^(-?[0-9]+(\.[0-9]+)?),(-?[0-9]+(\.[0-9]+)?)$ ]] || { echo "Invalid coordinates: $3 (expected lat,lon)" >&2; exit 1; }
+      location=$(jq -n --arg name "$2" --argjson latitude "${3%,*}" --argjson longitude "${3#*,}" '{$name, $latitude, $longitude}')
+    else
+      location=$(jq -n --arg name "$2" '{$name}')
+    fi
+    mkdir -p "${file%/*}" && echo "$location" >"$file" ;;
+  --clear) rm -f "$file" ;;
+  *) echo "Usage: morpher-weather-location [--set <name> [lat,lon]|--clear]" >&2; exit 1 ;;
+esac

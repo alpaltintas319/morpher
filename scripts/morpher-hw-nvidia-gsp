@@ -1,0 +1,10 @@
+#!/bin/bash
+# morpher:summary=Succeed when an NVIDIA GPU has GSP firmware (Turing and newer, device id >= 0x1e00)
+shopt -s nullglob
+gpus() {   # NVIDIA display controllers: PCI vendor 0x10de, class 0x03xxxx
+  for dev in /sys/bus/pci/devices/*; do
+    [[ $(<"$dev/vendor") == 0x10de && $(<"$dev/class") == 0x03* ]] && echo "$dev"
+  done
+}
+for dev in $(gpus); do (( $(<"$dev/device") >= 0x1e00 )) && exit 0; done
+exit 1

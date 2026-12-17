@@ -1,0 +1,32 @@
+#!/bin/bash
+# morpher:summary=Toggle the night light (hyprsunset), or print its state
+# morpher:args=[--status]
+on=4000 off=6500 neutral=6000   # below "neutral" counts as on
+temperature() { local out; out=$(hyprctl hyprsunset temperature 2>/dev/null) && grep -oE '[0-9]+' <<<"$out" | head -n1; }
+if [[ ${1:-} == --status ]]; then
+  t=$(temperature)
+  [[ -n $t ]] && (( t < neutral )) && enabled=true || enabled=false
+  jq -cn --argjson enabled "$enabled" --arg temp "$t" '{enabled: $enabled, temperature: (($temp | tonumber?) // null)}'
+  exit 0
+fi
+# start it if needed; one younger than 3 s (e.g. from login) is still starting too
+starting=0
+if ! pgrep -x hyprsunset >/dev/null; then
+  setsid uwsm-app -- hyprsunset &
+  starting=1
+elif (( $(ps -o etimes= -p "$(pgrep -nx hyprsunset)" 2>/dev/null || echo 0) < 3 )); then
+  starting=1
+fi
+t=$(temperature)
+[[ -n $t ]] && (( t < neutral )) && target=$off || target=$on
+# a starting hyprsunset applies its default at the end of its boot and would
+# override us, so keep resending until it sticks
+for _ in {1..10}; do
+  hyprctl hyprsunset temperature $target &>/dev/null
+  (( ! starting )) && [[ $(temperature) == "$target" ]] && break
+  sleep 0.2
+  [[ $(temperature) == "$target" ]] && break
+done
+# 6500K still tints a little: off also resets to identity (still reads 6500 = off)
+(( target == off )) && hyprctl hyprsunset identity &>/dev/null
+morpher-shell -q nightlight refresh

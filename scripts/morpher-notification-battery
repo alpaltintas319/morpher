@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Show the battery status as a notification
+morpher-notification-send -g 󰁹 -u low "$(morpher-battery-status)"

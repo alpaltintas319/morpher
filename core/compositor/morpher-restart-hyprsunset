@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Restart hyprsunset (night light)
+morpher-restart-app hyprsunset

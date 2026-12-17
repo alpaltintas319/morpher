@@ -1,0 +1,97 @@
+#!/bin/bash
+
+# morpher:summary=Toggle fake notch activities for testing (test menu backend)
+# morpher:args=<music|timer|timer-due|mic|cam|battery|rec|share|phone|call|answer|missed|charge|bt|btoff|wifi|update|update-fail|update-dl-fail|job|job-fail|job-busy|vitals-hot|shot|clear> | is <id>
+# morpher:examples=morpher-test-activity mic | morpher-test-activity is mic | morpher-test-activity clear
+
+# Fakes only: nothing real is recorded, called or charged. The timer rows use
+# the real reminder backend with a "Test activity" reminder and only ever
+# cancel that one (found by its label).
+
+set -uo pipefail
+
+n() { morpher-shell -q notch "$@" >/dev/null 2>&1; }
+a() { local t=$1; shift; morpher-shell -q "activity.$t" "$@" >/dev/null 2>&1; }
+fakes() { morpher-shell notch fakes 2>/dev/null; }
+on() { [[ " $(fakes) " == *" $1 "* ]]; }
+
+# the test reminder = the one labelled "Test activity" (pending or fired);
+# other reminders are never touched
+timer_unit() {
+  local unit
+  unit=$(morpher-reminder show --json 2>/dev/null \
+    | jq -r '[(.reminders // [])[], (.due // [])[]] | map(select((.label // .message) == "Test activity")) | .[0].unit // empty')
+  [[ -n $unit ]] && echo "$unit"
+}
+
+timer_toggle() { # $1 = minutes
+  local unit
+  if unit=$(timer_unit); then
+    # pending -> cancel, already fired -> done
+    morpher-reminder cancel "$unit" >/dev/null 2>&1
+    morpher-reminder done "$unit" >/dev/null 2>&1
+  else
+    morpher-reminder "$1" "Test activity" >/dev/null 2>&1
+  fi
+  a reminders refresh
+}
+
+id="${1:-}"
+case "$id" in
+  is)
+    case "${2:-}" in
+      timer) timer_unit >/dev/null ;;
+      *) on "${2:-}" ;;
+    esac
+    ;;
+  music) a music fake ;;
+  timer) timer_toggle 5 ;;
+  timer-due) timer_toggle 1 ;;
+  mic) a privacy fakeMic ;;
+  cam) a privacy fakeCam ;;
+  battery) if on battery; then a battery fake -1 false; else a battery fake 15 true; fi ;;
+  rec) a rec fake ;;
+  share) a rec fakeShare ;;
+  phone) if on phone; then a phone fake disconnect "" ""; else a phone fake connect "" ""; fi ;;
+  call) if on call; then a phone fake end "" ""; else a phone fake ring "Test Caller" ""; fi ;;
+  answer) a phone fake answer "" "" ;;
+  missed) if on missed; then a phone fake clearmissed "" ""; else a phone fake missed "Test Caller" ""; fi ;;
+  # one-shot flashes (they leave on their own)
+  charge) a battery fake 50 true; sleep 0.5; a battery fake 50 false; sleep 0.5; a battery fake -1 false ;;
+  bt) n btflash "Test Headset" "audio-headset" 80 ;;
+  btoff) n btoff "Test Headset" "audio-headset" ;;
+  wifi) n wififlash "Test Wi-Fi" 75 ;;
+  update) a update fake ;;
+  update-fail) a update fakeFail ;;
+  update-dl-fail) a update fakeDownloadFail ;;
+  # a click on the % goes back to the window that was focused here
+  job | job-fail | job-busy)
+    kind=${id#job}; kind=${kind#-}
+    a jobs fake "${kind:-ok}" "$(morpher-compositor active-window | jq -r '.address // "none"')" ;;
+  # the newest real screenshot onto the shelf for 10 min (the file is not touched)
+  shot)
+    f=$(ls -t "${MORPHER_SCREENSHOT_DIR:-$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots}"/*.png 2>/dev/null | head -1)
+    [[ -n $f ]] && morpher-shell -q activity.shelf shot "$f" ;;
+  vitals-hot) if on vitals-hot; then a vitals fake -1 -1; else a vitals fake 96 88; fi ;;
+  clear)
+    f=" $(fakes) "
+    [[ $f == *" music "* ]] && a music fake
+    [[ $f == *" mic "* ]] && a privacy fakeMic
+    [[ $f == *" cam "* ]] && a privacy fakeCam
+    [[ $f == *" battery "* ]] && a battery fake -1 false
+    [[ $f == *" rec "* ]] && a rec fake
+    [[ $f == *" share "* ]] && a rec fakeShare
+    [[ $f == *" call "* ]] && a phone fake end "" ""
+    [[ $f == *" missed "* ]] && a phone fake clearmissed "" ""
+    [[ $f == *" phone "* ]] && a phone fake disconnect "" ""
+    [[ $f == *" update "* ]] && a update fake
+    [[ $f == *" job "* ]] && a jobs fake ok none
+    [[ $f == *" vitals-hot "* ]] && a vitals fake -1 -1
+    timer_unit >/dev/null && timer_toggle 5
+    true
+    ;;
+  *)
+    echo "Usage: morpher-test-activity <music|timer|timer-due|mic|cam|battery|rec|share|phone|call|answer|missed|charge|bt|btoff|wifi|update|update-fail|update-dl-fail|job|job-fail|job-busy|vitals-hot|shot|clear> | is <id>" >&2
+    exit 2
+    ;;
+esac

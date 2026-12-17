@@ -1,0 +1,16 @@
+#!/bin/bash
+# morpher:summary=Print OSC sequences for an Morpher color theme
+# morpher:hidden=true
+# Recolours a running terminal: fg/bg/cursor/selection + the 16 ANSI colours.
+
+file=${1:-$HOME/.local/state/morpher/current/theme/colors.toml}
+[[ -f $file ]] || exit 0
+declare -A C
+while IFS=$'\t' read -r k v; do C[$k]=$v; done < <(morpher-theme-color --file "$file" --all)
+for p in 10:foreground 11:background 12:cursor 17:selection_background 19:selection_foreground; do
+  [[ -n ${C[${p#*:}]:-} ]] && printf '\033]%s;%s\007' "${p%%:*}" "${C[${p#*:}]}"
+done
+for i in {0..15}; do
+  [[ -n ${C[color$i]:-} ]] && printf '\033]4;%d;%s\007' "$i" "${C[color$i]}"
+done
+exit 0

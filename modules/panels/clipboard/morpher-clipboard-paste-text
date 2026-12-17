@@ -1,0 +1,30 @@
+#!/bin/bash
+# morpher:summary=Copy text (or a history entry) to the clipboard and type or paste it
+# morpher:group=clipboard
+# morpher:args=[--shift-insert] [--copy-only] [--history-index <index>|<text>]
+# morpher:hidden=true
+shift_insert=0 copy_only=0 index=
+while (( $# )); do
+  case $1 in
+    --shift-insert) shift_insert=1; shift ;;
+    --copy-only) copy_only=1; shift ;;
+    --history-index) index=${2:-}; shift 2 ;;
+    *) break ;;
+  esac
+done
+text=
+if [[ -n $index ]]; then
+  history=~/.local/state/morpher/clipboard-history.json
+  [[ $index =~ ^[0-9]+$ ]] || exit
+  jq -e --argjson i "$index" '.[$i].type == "text" and (.[$i].text | type == "string")' "$history" >/dev/null || exit
+  jq -j --argjson i "$index" '.[$i].text' "$history" | wl-copy
+  shift_insert=1   # the text isn't in $text, so paste rather than type
+else
+  text=${1:-}
+  [[ -n $text ]] || exit
+  printf '%s' "$text" | wl-copy
+fi
+(( copy_only )) && exit
+sleep 0.15
+if (( shift_insert )); then wtype -M shift -k Insert -m shift 2>/dev/null; else wtype "$text" 2>/dev/null; fi
+exit 0

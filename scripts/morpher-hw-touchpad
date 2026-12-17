@@ -1,0 +1,15 @@
+#!/bin/bash
+# morpher:summary=Print the touchpad's Hyprland device name
+mice=$(morpher-compositor devices | jq -r '.mice[].name')
+device=$(grep -iE -m1 'touchpad|trackpad' <<<"$mice")
+if [[ -z $device ]]; then
+  # name doesn't say touchpad: match a udev touchpad to its Hyprland name
+  # (lowercase, spaces/commas -> "-", maybe a "-N" suffix)
+  for event in /sys/class/input/event*; do
+    [[ -r $event/device/name ]] || continue
+    udevadm info --query=property "$event" 2>/dev/null | grep -Fxq ID_INPUT_TOUCHPAD=1 || continue
+    name=$(<"$event/device/name"); name=${name,,}; name=${name//[ ,$'\n']/-}
+    device=$(grep -m1 -xE "$(printf '%s' "$name" | sed 's/[]\.^$*+?(){}|[]/\\&/g')(-[0-9]+)?" <<<"$mice") && break
+  done
+fi
+[[ -n $device ]] && echo "$device"

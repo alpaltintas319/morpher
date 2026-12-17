@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Turn the laptop screen back on if it was disabled and no external display is left
+toggle=~/.local/state/morpher/toggles/hypr/internal-monitor-disable.lua
+[[ -f $toggle ]] && ! morpher-hw-external-monitors && rm -f "$toggle"
+exit 0

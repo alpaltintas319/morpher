@@ -1,0 +1,74 @@
+#!/bin/bash
+# morpher:summary=Watch Hyprland monitor events and recover monitor toggles when a monitor is removed
+# Started once by hypr autostart. Keeps the laptop panel in step with lid + external monitors,
+# and brings back a monitor that came up without a mode.
+
+socket=$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock
+lock=${XDG_RUNTIME_DIR:-/tmp}/morpher-monitor-clamshell.lock
+modeless_lock=${XDG_RUNTIME_DIR:-/tmp}/morpher-monitor-modeless.lock
+
+sync_clamshell() {
+  (
+    flock -n 9 || exit 0
+    morpher-hyprland-monitor-clamshell
+    morpher-system-lid-inhibit
+  ) 9>"$lock"
+}
+
+# now, and again a few times while the outputs settle
+monitor_changed() {
+  sync_clamshell
+  (for delay in 1 3 7; do sleep "$delay"; sync_clamshell; done) &
+  docked_poll
+  recover_modeless
+}
+
+# A monitor powered on later fires no hotplug, and a re-probe needs root, so only a reload
+# re-reads the EDID. Back off up to 60 s (it can sit like this all night). The lock keeps one
+# loop; the 1 s wait catches an event landing just as a loop exits.
+recover_modeless() {
+  (
+    flock -w 1 9 || exit 0
+    local delay=3 state silent=0
+    while true; do
+      morpher-hyprland-monitor-modeless
+      state=$?
+      ((state == 1)) && break                          # every monitor has a mode
+      ((state == 2)) && ((++silent > 20)) && break     # the compositor stopped answering: it is gone
+      if ((state == 0)); then
+        silent=0
+        morpher-restart-hyprctl
+        sleep "$delay"
+        ((delay = delay * 2 > 60 ? 60 : delay * 2))
+      else
+        sleep "$delay"
+      fi
+    done
+  ) 9>"$modeless_lock" &
+}
+
+# The panel is only ever off while docked (lid shut + external on), so the 2 s backstop
+# poll (for drift the lid binds miss, e.g. across suspend) runs only then, never without a lid.
+poll=
+docked_poll() {
+  if morpher-hw-laptop && morpher-hyprland-monitor-external-active; then
+    if [[ -z $poll ]] || ! kill -0 "$poll" 2>/dev/null; then
+      (while true; do sleep 2; sync_clamshell; done) &
+      poll=$!
+    fi
+  elif [[ -n $poll ]]; then
+    kill "$poll" 2>/dev/null
+    poll=
+  fi
+}
+
+monitor_changed
+# process substitution, not a pipe: the loop stays in this shell so docked_poll keeps $poll
+while read -r event; do
+  case $event in
+    monitoradded\>\>* | monitoraddedv2\>\>* | monitorremoved\>\>* | monitorremovedv2\>\>*) monitor_changed ;;
+    # a reload while a monitor is unpowered leaves it at 0x0 with no hotplug (our own
+    # recovery reload lands here too, a no-op while its loop holds the lock)
+    configreloaded\>\>*) recover_modeless ;;
+  esac
+done < <(socat -U - "UNIX-CONNECT:$socket")

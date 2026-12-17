@@ -1,0 +1,83 @@
+#!/bin/bash
+# morpher:summary=Measure live disk read and write speed
+# morpher:args=[target-dir]
+# Prints "disk <model>", then "read <MB/s>" / "write <MB/s>" once a second for
+# 8 s each, then each phase's steady average (first second = warm-up, skipped).
+# 4 parallel direct-I/O dd workers on 256 MB files; the rate comes from the
+# block device's own sector counters, like the network test reads interface counters.
+set -e
+[[ -z ${1:-} || -d $1 ]] || { echo "Usage: morpher-disk-speedtest [target-dir]" >&2; exit 2; }
+dir=${1:-${XDG_CACHE_HOME:-$HOME/.cache}/morpher}
+seconds=8 parallel=4 chunk_mb=4 file_mb=256
+mkdir -p "$dir"
+workers=() chunk= files=()
+stop_workers() {
+  local pid
+  for pid in "${workers[@]}"; do pkill -TERM -P "$pid" 2>/dev/null || true; kill "$pid" 2>/dev/null || true; done
+  for pid in "${workers[@]}"; do wait "$pid" 2>/dev/null || true; done
+  workers=()
+}
+alive() { local pid n=0; for pid in "${workers[@]}"; do kill -0 "$pid" 2>/dev/null && n=$((n + 1)); done; echo $n; }
+# unlink first (survives a cut-short cleanup), then again: a live writer's next pass recreates its file
+cleanup() { rm -f ${chunk:+"$chunk"} "${files[@]}"; stop_workers; rm -f ${chunk:+"$chunk"} "${files[@]}"; }
+trap cleanup EXIT
+trap 'exit 143' TERM INT
+# private random names (no clobbering, no planted symlinks, no clash between
+# runs); NOCOW on btrfs, or O_DIRECT silently goes through the page cache
+chunk=$(mktemp /dev/shm/morpher-disk-speedtest-XXXXXX.src)
+for (( i = 0; i < parallel; i++ )); do
+  file=$(mktemp "$dir/disk-speedtest-XXXXXX.dat")
+  chattr +C "$file" 2>/dev/null || true
+  files+=("$file")
+done
+fmt() { awk -v v="$1" 'BEGIN { if (v <= 0) print "0.0"; else if (v < 10) printf "%.1f\n", v; else printf "%.0f\n", v }'; }
+src=$(findmnt -no SOURCE --target "$dir" 2>/dev/null); src=${src%%\[*}   # drop btrfs [/@subvol]
+[[ $src == /dev/* ]] || { echo "Cannot find a disk behind $dir" >&2; exit 1; }
+dev=$(readlink -f "$src"); dev=${dev##*/}
+[[ -r /sys/class/block/$dev/stat ]] || { echo "No I/O statistics for $dev" >&2; exit 1; }
+free=$(df --output=avail -m "$dir" | tail -1 | tr -d ' ')
+(( free >= parallel * file_mb * 2 )) || { echo "Need at least $((parallel * file_mb * 2))MB free on $dir" >&2; exit 1; }
+# the physical disk's model: walk down dm-crypt/LVM, then up from a partition
+disk=$dev
+while slave=$(ls "/sys/class/block/$disk/slaves" 2>/dev/null | head -1); [[ -n $slave ]]; do disk=$slave; done
+if [[ -f /sys/class/block/$disk/partition ]]; then parent=$(readlink -f "/sys/class/block/$disk"); parent=${parent%/*}; disk=${parent##*/}; fi
+model=$(lsblk -dno MODEL "/dev/$disk" 2>/dev/null | sed 's/^ *//; s/ *$//')
+echo "disk ${model:-$disk}"
+# incompressible data, staged in RAM so reading the source costs nothing
+dd if=/dev/urandom of="$chunk" bs=${chunk_mb}M count=$((file_mb / chunk_mb)) status=none
+# workers stop when this script dies, even if cleanup lost a race with a kill
+write_worker() { while kill -0 $$ 2>/dev/null; do dd if="$chunk" of="$1" bs=${chunk_mb}M oflag=direct conv=notrunc status=none 2>/dev/null || return; done; }
+read_worker() { while kill -0 $$ 2>/dev/null; do dd if="$1" of=/dev/null bs=${chunk_mb}M iflag=direct status=none 2>/dev/null || return; done; }
+sectors() { local -a s; read -r -a s <"/sys/class/block/$dev/stat"; [[ $1 == read ]] && echo "${s[2]}" || echo "${s[6]}"; }
+phase() {
+  local p=$1 file before after deadline rate n=0 base_sectors base_time now
+  for file in "${files[@]}"; do "${p}_worker" "$file" 2>/dev/null & workers+=("$!"); done
+  before=$(sectors "$p")
+  deadline=$((SECONDS + seconds))
+  while (( SECONDS < deadline )) && (( $(alive) > 0 )); do
+    sleep 1
+    after=$(sectors "$p")
+    now=${EPOCHREALTIME/,/.}   # awk wants a dot; some locales use a comma
+    rate=$(awk -v b="$before" -v a="$after" 'BEGIN { if (a < b) print 0; else print (a - b) * 512 / 1000000 }')
+    echo "$p $(fmt "$rate")"
+    n=$((n + 1))
+    (( n == 1 )) && { base_sectors=$after; base_time=$now; }
+    before=$after
+  done
+  # workers only quit early when dd fails (full disk, I/O error): a failed run
+  local left; left=$(alive)
+  stop_workers
+  (( left >= parallel )) || { echo "Disk $p test failed before finishing" >&2; exit 1; }
+  if (( n > 1 )); then
+    rate=$(awk -v b="$base_sectors" -v a="$after" -v s="$base_time" -v e="$now" 'BEGIN { t = e - s; if (t <= 0 || a < b) print 0; else print (a - b) * 512 / 1000000 / t }')
+    echo "$p $(fmt "$rate")"
+  fi
+}
+# stage the files for the read phase (direct I/O leaves nothing cached)
+for file in "${files[@]}"; do dd if="$chunk" of="$file" bs=${chunk_mb}M oflag=direct conv=notrunc status=none 2>/dev/null & workers+=("$!"); done
+failed=0
+for pid in "${workers[@]}"; do wait "$pid" || failed=1; done
+workers=()
+(( ! failed )) && [[ -s ${files[0]} ]] || { echo "Direct disk I/O is not available on $dir" >&2; exit 1; }
+phase read
+phase write

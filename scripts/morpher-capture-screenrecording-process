@@ -1,0 +1,26 @@
+#!/bin/bash
+# morpher:summary=Find (and optionally signal) this user's screen recorder processes
+# morpher:args=[--pid <pid>]... [--signal INT|KILL]
+# Succeeds when a recorder (limited to the given pids) is running, and with
+# --signal when at least one got the signal.
+usage() { echo "usage: morpher-capture-screenrecording-process [--pid <pid>]... [--signal INT|KILL]" >&2; exit 2; }
+wanted=" " signal=
+while (( $# )); do
+  case $1 in
+    --pid) [[ ${2-} =~ ^0*([0-9]{1,7})$ ]] && (( 10#${BASH_REMATCH[1]} <= 4194304 )) || usage
+           wanted+="$(( 10#${BASH_REMATCH[1]} )) "; shift 2 ;;
+    --signal) [[ ${2-} == @(INT|KILL) ]] || usage; signal=$2; shift 2 ;;
+    *) usage ;;
+  esac
+done
+# check the real binary, not just the name pgrep matched
+recorder() { local exe; exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1; exe=${exe% (deleted)}; [[ ${exe##*/} == @(gpu-screen-recorder|wf-recorder) ]]; }
+found=()
+for pid in $(pgrep -u "$UID" -x 'gpu-screen-reco(rder)?|wf-recorder'); do
+  [[ $wanted == " " || $wanted == *" $pid "* ]] && recorder "$pid" && found+=("$pid")
+done
+(( ${#found[@]} )) || exit 1
+[[ -n $signal ]] || exit 0
+sent=0
+for pid in "${found[@]}"; do recorder "$pid" && kill "-$signal" "$pid" 2>/dev/null && sent=1; done
+(( sent ))

@@ -1,0 +1,10 @@
+#!/bin/bash
+# morpher:summary=Make a speaker/headset the default and move playing sound to it
+# morpher:args=<node-id> <sink-name>
+[[ -n $1 && -n $2 ]] || { echo "usage: morpher-audio-output-set-default <node-id> <sink-name>" >&2; exit 1; }
+# timeouts: a hung PipeWire must not freeze the audio panel
+timeout 2 wpctl set-default "$1" 2>/dev/null
+timeout 2 pactl set-default-sink "$2" 2>/dev/null
+LC_ALL=C timeout 2 pactl list sink-inputs 2>/dev/null | awk '/^Sink Input #/ { print substr($3, 2) }' |
+  while read -r stream; do timeout 2 pactl move-sink-input "$stream" "$2" 2>/dev/null; done
+exit 0

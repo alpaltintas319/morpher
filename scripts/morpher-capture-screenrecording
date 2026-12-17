@@ -1,0 +1,202 @@
+#!/bin/bash
+# morpher:summary=Start or stop a screen recording (gpu-screen-recorder)
+# morpher:args=[--fullscreen] [--with-desktop-audio] [--with-microphone-audio] [--resolution=WxH] | --stop-recording | --status
+# Without --fullscreen you pick a region or a monitor first. Running it while
+# a recording runs stops it: the video is cleaned up (first frames trimmed,
+# audio levelled) and announced with a preview. --status succeeds while one runs.
+
+[[ -f ~/.config/user-dirs.dirs ]] && source ~/.config/user-dirs.dirs
+out_dir=${MORPHER_SCREENRECORD_DIR:-${XDG_VIDEOS_DIR:-$HOME/Videos}}
+run=${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/morpher}
+file_note=$run/morpher-screenrecord-filename      # the video being recorded
+pid_note=$run/morpher-screenrecord-pid
+starting=$run/morpher-screenrecord-starting       # pid of a run still setting up
+cancel=$run/morpher-screenrecord-cancel           # a second press while setting up
+log=/dev/null
+[[ ${MORPHER_SCREENRECORD_DEBUG:-} == true ]] && log=$run/morpher-screenrecord.log
+
+desktop_audio=0 mic_audio=0 resolution= fullscreen=0 stop_only=0 status=0
+for arg; do
+  case $arg in
+    --with-desktop-audio) desktop_audio=1 ;;
+    --with-microphone-audio) mic_audio=1 ;;
+    --resolution=*) resolution=${arg#*=} ;;
+    --fullscreen) fullscreen=1 ;;
+    --stop-recording) stop_only=1 ;;
+    --status) status=1 ;;
+  esac
+done
+
+if (( ! status )) && [[ ! -d $out_dir ]]; then
+  morpher-notification-send -u critical -t 3000 "Screen recording directory does not exist: $out_dir"
+  exit 1
+fi
+
+# full size, capped at 4K
+monitor_size() {
+  local w h
+  read -r w h < <(morpher-compositor monitors | jq -r '.[] | select(.focused) | "\(.width) \(.height)"')
+  (( w > 3840 || h > 2160 )) && echo 3840x2160 || echo 0x0
+}
+
+cancelled() { [[ -e $cancel ]]; }
+
+refresh_indicator() { morpher-shell -q core.indicators refresh; }
+
+# stop a recorder we started that should not keep running
+end_recorder() {
+  local pid=$1 i stat
+  kill "$pid" 2>/dev/null
+  for (( i = 0; i < 20; i++ )); do
+    stat=$(<"/proc/$pid/stat") 2>/dev/null || break
+    [[ ${stat##*) } == Z* ]] && break
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+}
+
+start() {
+  rm -f "$pid_note"
+  local capture target
+  if (( fullscreen )); then
+    capture=(-w "$(morpher-hyprland-monitor-focused)" -s "${resolution:-$(monitor_size)}")
+  else
+    target=$(morpher-capture-region smart --match-monitor) || return 1
+    cancelled && return 1
+    if [[ $target == monitor:* ]]; then
+      capture=(-w "${target#monitor:}" -s "${resolution:-$(monitor_size)}")
+    elif [[ $target =~ ^(-?[0-9]+),(-?[0-9]+)[[:space:]]([0-9]+)x([0-9]+)$ ]]; then
+      capture=(-w "${BASH_REMATCH[3]}x${BASH_REMATCH[4]}+${BASH_REMATCH[1]}+${BASH_REMATCH[2]}")
+      [[ -n $resolution ]] && capture+=(-s "$resolution")
+    else
+      return 1
+    fi
+  fi
+  cancelled && return 1
+
+  local video=$out_dir/screenrecording-$(date +'%Y-%m-%d_%H-%M-%S').mp4 audio= extra=() pid ticks=0
+  (( desktop_audio )) && audio=default_output
+  (( mic_audio )) && audio+=${audio:+|}default_input
+  [[ -n $audio ]] && extra=(-a "$audio" -ac aac)
+  echo "===== $(date '+%F %T') ${capture[*]} =====" >>"$log"
+  gpu-screen-recorder "${capture[@]}" -k auto -f 60 -fm cfr -fallback-cpu-encoding yes -o "$video" "${extra[@]}" 9>&- 2>>"$log" &
+  pid=$!
+  # it's recording once the file exists; give it 15 s
+  while kill -0 "$pid" 2>/dev/null && [[ ! -f $video ]]; do
+    cancelled && break
+    (( ++ticks > 75 )) && break
+    sleep 0.2
+  done
+  if cancelled || ! kill -0 "$pid" 2>/dev/null || [[ ! -f $video ]]; then
+    end_recorder "$pid"
+    rm -f "$video"
+    return 1
+  fi
+  echo "$pid" >"$pid_note"
+  echo "$video" >"$file_note"
+  refresh_indicator
+}
+
+# RECORDER = the pid we started (when known), so other recorders are left alone
+pick_recorder() {
+  RECORDER=()
+  [[ -f $pid_note ]] || return 0
+  local pid; pid=$(<"$pid_note")
+  [[ $pid =~ ^[0-9]+$ ]] && morpher-capture-screenrecording-process --pid "$pid" || return 1
+  RECORDER=(--pid "$pid")
+}
+recording() { pick_recorder && morpher-capture-screenrecording-process "${RECORDER[@]}"; }
+
+# "1:07 · 12.4 MB"
+details() {
+  local seconds length= size
+  seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null)
+  if [[ $seconds =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    seconds=$(LC_ALL=C printf '%.0f' "$seconds")
+    if (( seconds >= 3600 )); then length=$(printf '%d:%02d:%02d' $((seconds / 3600)) $((seconds % 3600 / 60)) $((seconds % 60)))
+    else length=$(printf '%d:%02d' $((seconds / 60)) $((seconds % 60)))
+    fi
+  fi
+  size=$(awk -v b="$(stat -c %s "$1" 2>/dev/null || echo 0)" 'BEGIN { split("B KB MB GB", u); i = 1
+    while (b >= 1000 && i < 4) { b /= 1000; i++ }
+    printf(i == 1 ? "%d %s" : "%.1f %s", b, u[i]) }')
+  [[ -n $length ]] && printf '%s · %s' "$length" "$size" || echo "$size"
+}
+
+# drop the first 0.1 s (often a stale frame), re-encode only if it starts
+# without a keyframe; mute the first 0.4 s of audio (the hotkey click) and level it
+finish() {
+  local video=$1 args out
+  args=(-y -ss 0.1 -i "$video" -c:v copy)
+  ffprobe -v error -select_streams v:0 -read_intervals %+0.2 -show_entries packet=flags -of csv=p=0 "$video" 2>/dev/null | grep -q D &&
+    args=(-y -ss 0.1 -i "$video" -c:v libx264 -preset veryfast -crf 20)
+  ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "$video" 2>/dev/null | grep -q audio &&
+    args+=(-ar 48000 -af "volume=enable='lt(t,0.4)':volume=0,afade=t=in:st=0.4:d=0.05,loudnorm=I=-14:TP=-1.5:LRA=11")
+  out=${video%.mp4}-processed.mp4
+  if ffmpeg "${args[@]}" "$out" -loglevel quiet 2>/dev/null; then mv "$out" "$video"; else rm -f "$out"; fi
+}
+
+stop() {
+  local i video preview fd thumb=
+  morpher-capture-screenrecording-process "${RECORDER[@]}" --signal INT   # INT lets it write the file's end
+  for (( i = 0; i < 50; i++ )); do morpher-capture-screenrecording-process "${RECORDER[@]}" || break; sleep 0.1; done
+  refresh_indicator
+  video=$(cat "$file_note" 2>/dev/null)
+  if morpher-capture-screenrecording-process "${RECORDER[@]}"; then
+    morpher-capture-screenrecording-process "${RECORDER[@]}" --signal KILL
+    morpher-notification-send -u critical -t 5000 "Screen recording error" "Recording process had to be force-killed. Video may be corrupted."
+  elif [[ -f $video ]]; then
+    # the preview frame comes from the raw file (held open) while finish() rewrites it
+    preview=$run/morpher-screenrecord-preview-$$.png
+    if exec {fd}<"$video"; then
+      ffmpeg -y -ss 00:00:00.2 -i "/proc/self/fd/$fd" -vframes 1 -vf "scale='min(320,iw)':-2" "$preview" -loglevel quiet 2>/dev/null &
+      thumb=$!
+    fi
+    finish "$video"
+    [[ -n $thumb ]] && { wait "$thumb"; exec {fd}<&-; }
+    echo "$video"
+    local image=()
+    [[ -s $preview ]] && image=(--image "$preview")
+    morpher-notification-send "Screen recording saved" "$(details "$video")" -t 10000 "${image[@]}" --action "Open" mpv -- --with "$video"
+    ( sleep 30; rm -f "$preview" ) 9>&- &
+  fi
+  rm -f "$file_note" "$pid_note"
+}
+
+mkdir -p "$run" || exit 1
+[[ -n ${XDG_RUNTIME_DIR:-} ]] || chmod 700 "$run" || exit 1
+{
+  if (( status )); then
+    # don't wait for a run in progress: just look
+    if flock -n 9; then recording; else pick_recorder && morpher-capture-screenrecording-process "${RECORDER[@]}"; fi
+    exit
+  fi
+  if ! flock -w 1 9; then
+    # another run holds the lock: if it's still picking a region, this press cancels it
+    touch "$cancel"
+    starter=$(cat "$starting" 2>/dev/null)
+    [[ $starter =~ ^[0-9]+$ ]] && kill -0 "$starter" 2>/dev/null && exit 0
+    flock 9 || exit 1
+    [[ -e $cancel ]] || exit 0
+    rm -f "$cancel"
+  fi
+  if recording; then
+    stop
+  elif (( stop_only )); then
+    exit 1
+  else
+    rm -f "$cancel"
+    echo $$ >"$starting"
+    if start; then
+      rm -f "$starting"
+      if cancelled; then
+        end_recorder "$(<"$pid_note")"
+        rm -f "$(<"$file_note")" "$pid_note" "$file_note" "$cancel"
+        refresh_indicator
+      fi
+    else
+      rm -f "$starting" "$cancel"
+    fi
+  fi
+} 9>>"$run/morpher-screenrecord.lock"

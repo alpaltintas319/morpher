@@ -1,0 +1,16 @@
+#!/bin/bash
+# morpher:summary=Read a QR code from a screen region and copy its text
+# freeze the screen while choosing, so menus and video hold still
+morpher-compositor freeze &>/dev/null &
+freezer=$!
+trap 'kill $freezer 2>/dev/null' EXIT
+sleep .1
+region=$(slurp 2>/dev/null)
+[[ -n $region ]] || exit 0
+text=$(grim -g "$region" - | zbarimg -q --raw -Sdisable -Sqrcode.enable - 2>/dev/null)
+if [[ -z $text ]]; then
+  morpher-notification-send -g 󰐲 -u critical "No QR code found" "Select a region containing a QR code"
+  exit 1
+fi
+printf '%s' "$text" | wl-copy --sensitive
+morpher-notification-send -g 󰐲 "QR code copied to clipboard"

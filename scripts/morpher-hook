@@ -1,0 +1,14 @@
+#!/bin/bash
+# morpher:summary=Run the user's hook scripts for an event
+# morpher:args=<event> [args...]
+# settings/hooks/<event> and every file in settings/hooks/<event>.d/
+# (except *.sample) run with the given args; a failing hook is reported,
+# the others still run.
+event=$1
+[[ -n $event && $event != */* && $event != . && $event != .. ]] || { echo "usage: morpher-hook <event> [args...]" >&2; exit 2; }
+shift
+base=~/.config/morpher/settings/hooks/$event
+for hook in "$base" "$base".d/*; do
+  [[ -f $hook && $hook != *.sample ]] || continue
+  bash "$hook" "$@" || echo "Hook failed: $hook"
+done

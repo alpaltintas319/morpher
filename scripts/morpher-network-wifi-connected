@@ -1,0 +1,12 @@
+#!/bin/bash
+# morpher:summary=Succeed when the internet goes through a fully connected Wi-Fi
+route=$(ip route get 1.1.1.1 2>/dev/null) || exit 1
+[[ $route =~ (^|[[:space:]])dev[[:space:]]+([^[:space:]]+) ]] || exit 1
+device=${BASH_REMATCH[2]}
+[[ -d /sys/class/net/$device/wireless ]] || exit 1
+path=$(busctl --system call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
+  org.freedesktop.NetworkManager GetDeviceByIpIface s "$device" 2>/dev/null) || exit 1
+[[ $path =~ ^o\ \"(/[^\"]+)\"$ ]] || exit 1
+# NetworkManager device state 100 = activated
+[[ $(busctl --system get-property org.freedesktop.NetworkManager "${BASH_REMATCH[1]}" \
+  org.freedesktop.NetworkManager.Device State 2>/dev/null) == "u 100" ]]

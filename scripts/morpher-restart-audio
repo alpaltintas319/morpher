@@ -1,0 +1,112 @@
+#!/bin/bash
+# morpher:summary=Restart PipeWire/WirePlumber, and unstick a hung USB audio device if that is the cause
+
+services=(wireplumber.service pipewire.service pipewire-pulse.service)
+
+restart_services() {
+  echo -e "Restarting audio services...\n"
+  timeout 25s systemctl --user restart "${services[@]}" && return 0
+  echo -e "\nAudio services did not restart cleanly. Forcing stuck services down...\n"
+  systemctl --user cancel &>/dev/null
+  systemctl --user kill --kill-whom=all --signal=KILL "${services[@]}" &>/dev/null
+  systemctl --user reset-failed "${services[@]}" &>/dev/null
+  timeout 25s systemctl --user start pipewire.service pipewire-pulse.service wireplumber.service
+}
+
+healthy() { timeout 5s wpctl status &>/dev/null; }
+
+# the USB device (e.g. "1-4") a sound card sits on: walk up sysfs to it
+usb_device_of_card() {
+  local path
+  path=$(readlink -f "/sys/class/sound/card$1" 2>/dev/null) || return 1
+  while [[ $path != / ]]; do
+    [[ -f $path/idVendor && -f $path/busnum && -f $path/devnum ]] && { basename "$path"; return 0; }
+    path=$(dirname "$path")
+  done
+  return 1
+}
+
+# USB cards PipeWire opened for playback but never got past SETUP
+stuck_usb_devices() {
+  local status owner
+  for status in /proc/asound/card*/pcm*p/sub*/status; do
+    [[ -e $status && $(awk '/^state:/ { print $2; exit }' "$status") == SETUP ]] || continue
+    owner=$(awk '/^owner_pid/ { print $3; exit }' "$status")
+    [[ $(cat "/proc/$owner/comm" 2>/dev/null) == @(wireplumber|pipewire) ]] || continue
+    [[ $status =~ /card([0-9]+)/ ]] && usb_device_of_card "${BASH_REMATCH[1]}"
+  done | sort -u
+}
+
+all_usb_audio_devices() {
+  local card
+  for card in /sys/class/sound/card*; do
+    [[ $card =~ /card([0-9]+)$ ]] && usb_device_of_card "${BASH_REMATCH[1]}"
+  done | sort -u
+}
+
+# pipewire or wireplumber sleeping inside the kernel's USB code
+blocked_in_usb() {
+  local pid
+  for pid in /proc/[0-9]*; do
+    [[ $(cat "$pid/comm" 2>/dev/null) == @(wireplumber|pipewire) ]] || continue
+    [[ $(cat "$pid/wchan" 2>/dev/null) == *usb* ]] && return 0
+  done
+  return 1
+}
+
+# forget USB outputs as defaults, so WirePlumber doesn't reopen the bad one
+forget_usb_defaults() {
+  local dir=${XDG_STATE_HOME:-$HOME/.local/state}/wireplumber
+  if [[ -f $dir/default-nodes ]]; then
+    cp "$dir/default-nodes" "$dir/default-nodes.bak.$(date +%s)"
+    sed -i -e '/^default\.configured\.audio\.sink\(\.[0-9]\+\)\?=alsa_output\.usb-/d' "$dir/default-nodes"
+  fi
+  if [[ -f $dir/default-routes ]]; then
+    cp "$dir/default-routes" "$dir/default-routes.bak.$(date +%s)"
+    sed -i '/^alsa_card\.usb-/d' "$dir/default-routes"
+  fi
+}
+
+reset_usb_device() {
+  local sys=/sys/bus/usb/devices/$1 product address
+  [[ -d $sys ]] || return 1
+  if ! command -v usbreset &>/dev/null; then
+    echo "usbreset is not installed; replug or power-cycle $1 to recover it."
+    return 1
+  fi
+  product=$(cat "$sys/product" 2>/dev/null || echo "$1")
+  address=$(printf '%03d/%03d' "$(<"$sys/busnum")" "$(<"$sys/devnum")")
+  echo -e "\nResetting stuck USB audio device: $product ($address)..."
+  timeout 25s sudo usbreset "$address" && return 0
+  echo "Could not reset $product automatically. Replug or power-cycle it, then run morpher-restart-audio again."
+  return 1
+}
+
+recover_usb() {
+  local devices device reset=0
+  devices=$(stuck_usb_devices)
+  if [[ -z $devices ]] && blocked_in_usb; then
+    echo "Audio service is blocked in USB I/O; resetting USB audio devices..."
+    forget_usb_defaults
+    devices=$(all_usb_audio_devices)
+  fi
+  for device in $devices; do reset_usb_device "$device" && reset=1; done
+  (( reset ))
+}
+
+restart_services
+if ! healthy; then
+  echo -e "\nPipeWire is still not responding. Checking for stuck USB audio devices..."
+  if recover_usb; then
+    echo -e "\nRestarting audio services after USB audio reset...\n"
+    restart_services
+  else
+    echo "No stuck USB audio device was detected automatically."
+  fi
+fi
+sleep 2
+echo -e "\nAudio status:\n"
+timeout 5s wpctl status || {
+  echo "Audio services are still not responding. Try replugging or power-cycling the selected USB audio device."
+  exit 1
+}

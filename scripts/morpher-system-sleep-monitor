@@ -1,0 +1,30 @@
+#!/bin/bash
+# morpher:summary=Monitor sleep preparation and lock before suspend
+# morpher:group=system
+# morpher:hidden=true
+# Runs as morpher-sleep-lock.service: holds a sleep delay inhibitor and, on logind's
+# PrepareForSleep(true), runs morpher-system-sleep-lock; returning lets the inhibitor go
+# (the service restarts it for the next sleep).
+
+on_sleep() {
+  local line
+  while IFS= read -r line; do
+    [[ $line == *"boolean true"* ]] && { "$MORPHER_PATH/scripts/morpher-system-sleep-lock"; return 0; }
+  done
+}
+
+case ${1:-} in
+  --consume) on_sleep; exit 0 ;;
+  --inhibited)
+    coproc EVENTS { exec dbus-monitor --system "type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'"; }
+    pid=$EVENTS_PID
+    stop() { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }
+    trap stop EXIT
+    on_sleep <&"${EVENTS[0]}"
+    stop
+    trap - EXIT
+    exit 0
+    ;;
+esac
+exec systemd-inhibit --what=sleep --mode=delay --who=Morpher --why="Lock screen before suspend" \
+  "$MORPHER_PATH/scripts/morpher-system-sleep-monitor" --inhibited

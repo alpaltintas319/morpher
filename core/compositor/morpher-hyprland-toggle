@@ -1,0 +1,17 @@
+#!/bin/bash
+# morpher:summary=Turn a Hyprland setting snippet (~/.config/hypr/morpher-base/default/hypr/toggles/<name>.lua) on or off, then reload
+# morpher:args=<name> [toggle|on|off]
+[[ -n $1 ]] || { echo "usage: morpher-hyprland-toggle <name> [toggle|on|off]" >&2; exit 1; }
+active=~/.local/state/morpher/toggles/hypr/$1.lua
+source=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/morpher-base/default/hypr/toggles/$1.lua
+on() {
+  [[ -f $source ]] || { echo "No Hyprland toggle named $1" >&2; exit 1; }
+  mkdir -p "${active%/*}" && cp "$source" "$active"
+}
+case ${2:-toggle} in
+  on) on ;;
+  off) rm -f "$active" ;;
+  toggle) if [[ -f $active ]]; then rm -f "$active"; echo off; else on; echo on; fi ;;
+  *) echo "usage: morpher-hyprland-toggle <name> [toggle|on|off]" >&2; exit 1 ;;
+esac
+morpher-restart-hyprctl

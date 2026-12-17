@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Succeed when any named command is not installed
+! morpher-cmd-present "$@"

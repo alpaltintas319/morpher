@@ -1,0 +1,78 @@
+#!/bin/bash
+# morpher:summary=Scale text everywhere: Morpher shell, GTK apps and terminals
+# morpher:args=[size|reset]
+# One knob (9-20 px) moving three settings together, all anchored to the
+# shell default 12 px = GTK text-scaling-factor 1.0 = 9 pt terminal font:
+#   shell: [font] base-size in settings/shell.toml (watched live, survives theme switches)
+#   GTK:   text-scaling-factor, rounded so the interface font lands on a whole
+#          point size (GTK4 menus clip fractional ones)
+#   terminals: font size = px * 9/12
+min=9 max=20
+schema=org.gnome.desktop.interface key=text-scaling-factor
+config=~/.config/morpher/settings/shell.toml
+usage() {
+  echo "Usage: morpher-display-text-size [size|reset]"
+  echo "  (no args)   print the current text size, GTK factor, and terminal size"
+  echo "  <size>      set text size in px ($min–$max); shell + GTK + terminals together"
+  echo "  reset       return all three to their defaults (12px / 1.0 / 9pt)"
+}
+# [font] base-size: print it / set it (replace, insert into [font], or add [font]) / drop it
+base_size() {
+  [[ -f $config ]] && awk '/^[[:space:]]*\[/ { f = ($0 ~ /^[[:space:]]*\[font\]([[:space:]]|$)/); next }
+    f && /^[[:space:]]*base-size[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*(#.*)?$/, "", v); print v; exit }' "$config"
+}
+set_base_size() {
+  mkdir -p "${config%/*}"
+  [[ -f $config ]] || { printf '[font]\nbase-size = %s\n' "$1" >"$config"; return; }
+  local tmp; tmp=$(mktemp)
+  awk -v val="$1" 'function put() { print "base-size = " val; done = 1 }
+    /^[[:space:]]*\[/ { if (f && !done) put(); f = ($0 ~ /^[[:space:]]*\[font\]([[:space:]]|$)/); print; next }
+    f && /^[[:space:]]*base-size[[:space:]]*=/ { if (!done) put(); next }
+    { print }
+    END { if (f && !done) put(); if (!done) { if (NR > 0) print ""; print "[font]"; put() } }' "$config" >"$tmp"
+  mv "$tmp" "$config"
+}
+drop_base_size() {
+  [[ -f $config ]] || return 0
+  local tmp; tmp=$(mktemp)
+  awk '/^[[:space:]]*\[/ { f = ($0 ~ /^[[:space:]]*\[font\]([[:space:]]|$)/) } f && /^[[:space:]]*base-size[[:space:]]*=/ { next } { print }' "$config" >"$tmp"
+  mv "$tmp" "$config"
+}
+# terminal font size in pt (the family is morpher-font-set's business)
+set_terminal_size() {
+  local pt=$1
+  if [[ -f ~/.config/ghostty/config ]]; then
+    sed -i -E "s/^font-size = .*/font-size = $pt/" ~/.config/ghostty/config
+    pkill -SIGUSR2 ghostty 2>/dev/null
+  fi
+  return 0
+}
+terminal_size() {
+  if [[ -f ~/.config/ghostty/config ]]; then grep -oP '^font-size = \K[0-9.]+' ~/.config/ghostty/config | head -1
+  fi
+}
+case ${1:-} in
+  -h | --help) usage; exit 0 ;;
+  "")
+    size=$(base_size)
+    printf 'text size: %s px\ngtk text-scaling-factor: %s\nterminal font: %s pt\n' "${size:-12 (default)}" \
+      "$(gsettings get $schema $key 2>/dev/null)" "$(terminal_size)" | sed 's/^terminal font:  pt$/terminal font: n\/a pt/'
+    exit 0 ;;
+  reset | default)
+    drop_base_size
+    gsettings reset $schema $key 2>/dev/null
+    set_terminal_size 9
+    exit 0 ;;
+esac
+size=$1
+if [[ ! $size =~ ^[0-9]+$ ]] || (( size < min || size > max )); then
+  echo "Size must be an integer between $min and $max (px)." >&2
+  usage >&2
+  exit 1
+fi
+set_base_size "$size"
+# the GTK interface font's point size (11 if unreadable) for the rounding
+font=$(gsettings get $schema font-name 2>/dev/null); font=${font%\'}; font=${font##* }
+[[ $font =~ ^[0-9]+(\.[0-9]+)?$ ]] || font=11
+gsettings set $schema $key "$(awk -v s="$size" -v f="$font" 'BEGIN { printf "%.4f", int(f * s / 12 + 0.5) / f }')" 2>/dev/null
+set_terminal_size "$(awk -v s="$size" 'BEGIN { printf "%d", int(s * 9 / 12 + 0.5) }')"

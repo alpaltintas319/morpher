@@ -1,0 +1,120 @@
+#!/bin/bash
+# morpher:summary=Display annotated Herdr keybindings using an interactive search menu.
+# morpher:args=[--print|-p] [--config <path>]
+# Herdr can't print its resolved keys, so: the action list and defaults come from
+# `herdr --default-config` (every action is a commented `# action = "key"` line under
+# [keys]), then the user config's [keys] overrides them ("" or [] = unbound). No user
+# config = Herdr's built-in defaults only.
+
+print=false
+config=${HERDR_CONFIG_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr/config.toml}
+while (($#)); do
+  case $1 in
+    --print | -p) print=true ;;
+    --config) shift; config=$1 ;;
+    *) config=$1 ;;
+  esac
+  shift
+done
+[[ -f $config ]] || config=/dev/null
+
+list() (
+  set -o pipefail
+  herdr --default-config | awk -v q="'" '
+    function is_quote(c) { return c == "\"" || c == q }
+    # cut a trailing # comment that is outside quotes
+    function uncomment(v,   i, c, open, out) {
+      for (i = 1; i <= length(v); i++) {
+        c = substr(v, i, 1)
+        if (open == "" && is_quote(c)) open = c
+        else if (c == open) open = ""
+        if (c == "#" && open == "") break
+        out = out c
+      }
+      return out
+    }
+    # a value is a binding only as one string or an array of strings (the default
+    # config also has prose like `# type = "popup" opens ...`)
+    function is_binding(v,   i, c, open, rest) {
+      v = uncomment(v); sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
+      if (v == "") return 0
+      for (i = 1; i <= length(v); i++) {
+        c = substr(v, i, 1)
+        if (open == "") { if (is_quote(c)) open = c; else rest = rest c }
+        else if (c == open) open = ""
+      }
+      if (open != "") return 0
+      return rest == "" || rest ~ /^\[[[:space:],]*\]$/
+    }
+    # "ctrl+a" -> "CTRL + A"; several keys -> "A / B"
+    function keys(v,   i, c, open, part, out, n, p, j, k) {
+      v = uncomment(v)
+      for (i = 1; i <= length(v); i++) {
+        c = substr(v, i, 1)
+        if (open == "") { if (is_quote(c)) { open = c; part = "" }; continue }
+        if (c == open) {
+          open = ""
+          if (part != "") {
+            n = split(part, p, "+"); k = ""
+            for (j = 1; j <= n; j++) k = k (k == "" ? "" : " + ") toupper(p[j])
+            out = out (out == "" ? "" : " / ") k
+          }
+          continue
+        }
+        part = part c
+      }
+      return out
+    }
+    function seen(a) { if (!(a in known)) { known[a] = 1; order[++count] = a } }
+    function bind(a, v,   k) {
+      if ((k = keys(v)) == "") return
+      if (a ~ /^navigate_/) k = "NAVIGATE + " k
+      seen(a); combo[a] = k
+    }
+    function split_line(line) {
+      action = line; sub(/[[:space:]]*=.*$/, "", action)
+      value = line; sub(/^[^=]*=[[:space:]]*/, "", value)
+    }
+    # defaults (all commented out, section headers too); unbound actions still keep
+    # their place in the order
+    FNR == NR {
+      line = $0; sub(/^[[:space:]]*#[[:space:]]*/, "", line)
+      if (line ~ /^\[\[keys\.command\]\]/) { in_keys = 0; next }
+      if (line ~ /^\[/) { in_keys = line ~ /^\[keys\]/; next }
+      if (!in_keys || line !~ /^[a-z_]+[[:space:]]*=/) next
+      split_line(line)
+      if (!is_binding(value)) next
+      seen(action); bind(action, value)
+      next
+    }
+    # the user config
+    {
+      if ($0 ~ /^\[\[keys\.command\]\]/) { in_user = 0; next }
+      if ($0 ~ /^\[/) { in_user = $0 ~ /^\[keys\]/; next }
+      if (!in_user || $0 ~ /^[[:space:]]*#/ || $0 !~ /^[[:space:]]*[a-z_]+[[:space:]]*=/) next
+      line = $0; sub(/^[[:space:]]*/, "", line)
+      split_line(line)
+      if (!is_binding(value)) next
+      if (keys(value) == "") { delete combo[action]; next }
+      bind(action, value)
+    }
+    END {
+      if ("prefix" in combo) printf "%-32s → %s\n", "PREFIX", combo["prefix"]
+      for (i = 1; i <= count; i++) {
+        a = order[i]
+        if (a == "prefix" || !(a in combo)) continue
+        d = a; sub(/^navigate_/, "", d); gsub(/_/, " ", d)
+        printf "%-32s → %s\n", combo[a], toupper(substr(d, 1, 1)) substr(d, 2)
+      }
+    }' - "$config"
+)
+
+if [[ $print == true ]]; then
+  list
+  exit 0
+fi
+rows=$(list)
+# 40% of the focused monitor's height (900 px when unknown)
+h=$(morpher-compositor monitors 2>/dev/null | jq -r '.[] | select(.focused == true) | .height' 2>/dev/null)
+[[ $h =~ ^[0-9]+$ ]] && ((h > 0)) || h=900
+printf '%s\n' "$rows" | morpher-menu-select "Herdr keybindings" -- --width 800 --height $((h * 40 / 100)) >/dev/null || true

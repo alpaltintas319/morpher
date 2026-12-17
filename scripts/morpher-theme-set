@@ -1,0 +1,339 @@
+#!/bin/bash
+# morpher:summary=Apply an Morpher theme
+# morpher:args=<theme-name>
+# morpher:examples=morpher theme list | morpher theme set "Tokyo Night"
+#
+# One switch, in order:
+#  1. stage the theme in next-theme/ and render
+#     the templates into it
+#  2. pick its wallpaper (next in line when re-applying the same theme, else the one
+#     last used with it, else the first) and get the shell ready for the change: an
+#     intro clip via OWE, or a cross-fade between two still snapshots
+#  3. swap next-theme/ in as theme/, hand the shell the new colours + wallpaper
+#  4. retint what's on screen (terminals, tmux, btop, Hyprland), then the rest (GTK,
+#     browser) and the theme-set hook, detached unless run from a terminal
+# Switches are serialised by a lock held through step 3; a later switch makes an
+# earlier one's pending retints skip.
+
+[[ -n $1 ]] || { echo "Usage: morpher-theme-set <theme-name>"; exit 1; }
+
+state=$HOME/.local/state/morpher
+current=$state/current/theme
+next=$state/current/next-theme
+name_file=$state/current/theme.name
+bg_link=$state/current/background
+remembered_dir=$state/theme-backgrounds
+generation_file=$state/current/theme.generation
+log=$state/theme-set.log
+snapshots=$HOME/.cache/morpher/background-transitions
+lock=${XDG_RUNTIME_DIR:-/tmp}/morpher-theme-set.lock
+retint_lock=${XDG_RUNTIME_DIR:-/tmp}/morpher-theme-set-retint.lock
+user_themes=$HOME/.config/morpher/settings/themes
+media=(-iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp'
+  -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi')
+
+ipc() { timeout 2 morpher-shell "$@" >/dev/null 2>&1; }
+# wait (max 3 s) while the shell reports <pending> for this intro token
+wait_intro() {
+  local deadline=$((SECONDS + 3))
+  while ((SECONDS < deadline)) && [[ $(morpher-shell shell "$1" "$2" 2>/dev/null) == "$3" ]]; do sleep 0.02; done
+}
+theme_id() { stat -Lc '%d:%i' "$1" 2>/dev/null; }
+is_video() { [[ ${1,,} =~ \.(mp4|m4v|mov|webm|mkv|avi)$ ]]; }
+
+# a hard link (or copy) of a still, so the transition keeps it after the theme swap
+snapshot() { # file label
+  [[ -f $1 ]] || return
+  is_video "$1" && return
+  mkdir -p "$snapshots"
+  local s=$snapshots/$2-$$.${1##*.}
+  ln "$1" "$s" 2>/dev/null || cp "$1" "$s"
+  echo "$s"
+}
+# the frame on screen now: OWE's current frame (mid-intro), else the current still
+snapshot_current() {
+  mkdir -p "$snapshots"
+  local s=$snapshots/previous-$$.ppm
+  if owe render "$(jq -nc --arg path "$s" '{cmd: "snapshot", path: $path}')" >/dev/null 2>&1; then
+    echo "$s"
+  else
+    snapshot "$(readlink -f "$bg_link" 2>/dev/null || true)" previous
+  fi
+}
+remembered_file() { # theme
+  [[ -n $1 && ${1##*/} == "$1" && $1 != . && $1 != .. ]] || return 1
+  printf '%s/%s\n' "$remembered_dir" "$1"
+}
+
+# -> chosen (path as it will be after the swap) and staged (path in next-theme now).
+# A theme's wallpapers live in settings/wallpapers/<theme>/; a theme with none
+# there yet (just installed) falls back to its own backgrounds/.
+choose_background() {
+  local list=() cur i r
+  chosen= staged=
+  mapfile -d '' -t list < <(find -L "$HOME/.config/morpher/settings/wallpapers/$theme/" \
+    -maxdepth 1 -type f \( "${media[@]}" \) -print0 2>/dev/null | sort -z)
+  ((${#list[@]})) || mapfile -d '' -t list < <(find -L "$next/backgrounds/" \
+    -maxdepth 1 -type f \( "${media[@]}" \) -print0 2>/dev/null | sort -z)
+  ((${#list[@]})) || return 1
+  if [[ $previous == "$theme" ]]; then
+    # same theme again: the one after the current
+    cur=$(readlink "$bg_link" 2>/dev/null || true)
+    [[ ${cur%/*} == $current/backgrounds ]] && cur=$next/backgrounds/${cur##*/}
+    staged=${list[0]}
+    for i in "${!list[@]}"; do
+      [[ ${list[i]} == $cur ]] && { staged=${list[(i + 1) % ${#list[@]}]}; break; }
+    done
+  else
+    r=$(cat "$(remembered_file "$theme" 2>/dev/null || true)" 2>/dev/null || true)
+    [[ ${r%/*} == $current/backgrounds ]] && r=$next/backgrounds/${r##*/}
+    [[ -f $r ]] && staged=$r || staged=${list[0]}
+  fi
+  chosen=$staged
+  [[ ${staged%/*} == $next/backgrounds ]] && chosen=$current/backgrounds/${staged##*/}
+  return 0
+}
+
+apply_background() {
+  local bg snap prepared=false id
+  if [[ -z $chosen || ! -f $chosen ]]; then
+    # nothing chosen before the swap: try again on the swapped-in theme
+    if ! choose_background_live; then
+      morpher-notification-send "No background was found for theme" -t 2000
+      ipc shell applyTheme "$colors" "$shell_colors" || true
+      return
+    fi
+  fi
+  bg=$chosen
+  if [[ -n $intro ]]; then
+    [[ -n $prepare_pid ]] && wait "$prepare_pid" && prepared=true
+    id=$(theme_id "$current")
+    intro_token=$id
+    ipc shell prepareThemeIntro "$old_snap" "$id" "$colors" "$shell_colors" ||
+      ipc shell applyTheme "$colors" "$shell_colors" || true
+    ln -nsf "$bg" "$bg_link"
+    (
+      # whether it played or not, the shell then gets the new still (it still holds
+      # the old theme's, which the swap deleted); detached, so OWE's report of an
+      # intro cut short doesn't land in the terminal after the command returned
+      morpher-theme-bg-boot-intro --theme-switch "$bg" "$id" "$prepared" >/dev/null 2>&1 || true
+      if [[ $(readlink -f "$bg_link") == "$(readlink -f "$bg")" && $(theme_id "$current") == "$id" ]]; then
+        ipc background setInstant "$bg" || true
+      fi
+      ipc shell finishThemeIntro "$id" || true
+      wait_intro themeIntroStatus "$id" pending
+      # reloading Hyprland interrupts video: only after playback, and under the switch
+      # lock so an old intro never reloads during the next theme's
+      (
+        flock 9
+        [[ $(theme_id "$current") == "$id" ]] && morpher-restart-hyprctl
+      ) 9>"$lock"
+      [[ -z $old_snap ]] || rm -f "$old_snap"
+    ) 9>&- &
+    return
+  fi
+  snap=
+  if [[ -n $prepared_snap && $prepared_bg == "$bg" ]]; then
+    snap=$prepared_snap
+  else
+    [[ -z $prepared_snap ]] || rm -f "$prepared_snap"
+    [[ $use_snapshots == true ]] && snap=$(snapshot "$bg" next)
+  fi
+  if [[ -f $old_snap && -f $snap ]]; then
+    ipc background themeTransition "$old_snap" "$snap" "$bg" "$colors" "$shell_colors" ||
+      ipc shell applyTheme "$colors" "$shell_colors" || true
+    (sleep 3; rm -f "$old_snap" "$snap") &
+  elif [[ -f $snap ]]; then
+    ipc background themeTransition "" "$snap" "$bg" "$colors" "$shell_colors" ||
+      ipc shell applyTheme "$colors" "$shell_colors" || true
+    (sleep 3; rm -f "$snap") &
+  else
+    ipc background themeTransition "$old_snap" "$bg" "$bg" "$colors" "$shell_colors" ||
+      ipc shell applyTheme "$colors" "$shell_colors" || true
+    [[ -f $old_snap ]] && (sleep 3; rm -f "$old_snap") &
+  fi
+  ln -nsf "$bg" "$bg_link"
+}
+# same choice, made against theme/ after the swap
+choose_background_live() {
+  local saved=$next
+  next=$current
+  choose_background
+  local rc=$?
+  next=$saved
+  chosen=$staged
+  return $rc
+}
+
+# A theme cloned from a git repo (settings/themes/<name>/.git) is a stranger's: it may
+# not bring code. Hyprland, gum and Neovim load the theme's .lua files, and a terminal
+# config names the program it runs. Those are left out, and symlinks are never
+# followed. Everything else is colour.
+denied=(alacritty.toml foot.ini ghostty.conf kitty.conf)
+ignored=()
+is_denied() {
+  local d
+  [[ $1 == *.lua ]] && return 0
+  for d in "${denied[@]}"; do [[ $1 == "$d" ]] && return 0; done
+  return 1
+}
+copy_tree() { # src dest, skipping symlinks
+  local e
+  mkdir -p "$2"
+  for e in "$1"/*; do
+    [[ -e $e && ! -L $e ]] || continue
+    if [[ -d $e ]]; then copy_tree "$e" "$2/${e##*/}"; else cp "$e" "$2/${e##*/}"; fi
+  done
+}
+stage_stranger() {
+  local e n scratch
+  for e in "$1"/*; do
+    [[ -e $e ]] || continue
+    n=${e##*/}
+    if [[ -L $e ]] || is_denied "$n"; then
+      case ${n,,} in readme* | license* | changelog* | *.md | *.txt) ;; *) ignored+=("$n") ;; esac
+    elif [[ -d $e ]]; then
+      copy_tree "$e" "$next/$n"
+    else
+      cp "$e" "$next/$n"
+    fi
+  done
+  # an older theme without colors.toml still gets its palette from its alacritty.toml,
+  # converted in a scratch dir so the config itself never reaches the theme
+  if [[ ! -f $next/colors.toml && -f $1/alacritty.toml && ! -L $1/alacritty.toml ]]; then
+    scratch=$(mktemp -d)
+    cp "$1/alacritty.toml" "$scratch/"
+    morpher-theme-colors-from-alacritty "$scratch"
+    [[ -f $scratch/colors.toml ]] && cp "$scratch/colors.toml" "$next/colors.toml"
+    rm -rf "$scratch"
+  fi
+  if ((${#ignored[@]})); then
+    echo "Ignored in $user_themes/$theme: ${ignored[*]}" >&2
+    echo "A theme installed from a git repo cannot supply Lua or a terminal config." >&2
+  fi
+}
+
+theme=$(echo "$1" | sed -E 's/<[^>]+>//g' | tr '[:upper:]' '[:lower:]' | tr ' ' '-')
+if [[ -z $theme || $theme == .* || $theme == */* ]]; then
+  echo "Invalid theme name: $1"
+  exit 1
+fi
+if [[ ! -d $user_themes/$theme ]]; then
+  echo "Theme '$theme' does not exist"
+  exit 1
+fi
+
+exec 9>"$lock"
+flock 9
+# a playing intro's frame only stands for the screen after its fade-in: let it finish
+wait_intro themeIntroStatus "$(theme_id "$current")" pending
+
+previous=$(cat "$name_file" 2>/dev/null || true)
+# remember the outgoing theme's wallpaper for next time
+if f=$(remembered_file "$previous") && bg=$(readlink -f "$bg_link" 2>/dev/null) && [[ -f $bg ]]; then
+  mkdir -p "$remembered_dir"
+  printf '%s\n' "$bg" >"$f"
+fi
+
+# 1. stage
+rm -rf "$next"
+mkdir -p "$next"
+if [[ ! -L $user_themes/$theme && -d $user_themes/$theme/.git ]]; then
+  stage_stranger "$user_themes/$theme"
+else
+  cp -r "$user_themes/$theme/"* "$next/" 2>/dev/null
+fi
+[[ ! -f $next/colors.toml && -f $next/alacritty.toml ]] && morpher-theme-colors-from-alacritty "$next"
+
+# 2. wallpaper + shell preparation
+chosen= staged= old_snap= prepared_bg= prepared_snap= use_snapshots=true intro= prepare_pid= intro_token=
+if choose_background; then
+  if [[ $previous != "$theme" && ! -f $state/toggles/background-intros-off ]] &&
+    [[ $(morpher-compositor animations) == true ]]; then
+    intro=$(morpher-theme-bg-boot-intro --resolve-only "$staged")
+  fi
+  if [[ -n $intro ]]; then
+    old_snap=$(snapshot_current)
+    # OWE keeps the opened clip through next-theme's rename
+    owe intro-prepare "$intro" >/dev/null 2>&1 9>&- &
+    prepare_pid=$!
+    ipc shell prepareThemeIntro "$old_snap" "$(theme_id "$next")" "" "" || true
+  elif ! is_video "$(readlink -f "$bg_link" 2>/dev/null || true)" && ! is_video "$chosen"; then
+    old_snap=$(snapshot_current)
+    # let the shell decode the next still while the templates render; the staged
+    # file is the inode the swap moves into place
+    prepared_bg=$chosen
+    prepared_snap=$(snapshot "$staged" next)
+    [[ -n $prepared_snap ]] && ipc background prepare "$prepared_snap" 9>&- &
+  else
+    use_snapshots=false
+  fi
+fi
+
+morpher-theme-set-templates
+# the intro's cover must be up before either path changes, or the intro is cancelled
+[[ -n $intro ]] && wait_intro themeIntroCoverStatus "$(theme_id "$next")" loading
+
+# 3. swap
+rm -rf "$current"
+mv "$next" "$current"
+# a token for this switch (an inode could be reused); if it can't be written, the
+# retints run as if this were the latest switch
+generation="$$-${EPOCHREALTIME//[!0-9]/}"
+printf '%s\n' "$generation" 2>/dev/null >"$generation_file" || generation=
+echo "$theme" >"$name_file"
+colors=$([[ -f $current/colors.toml ]] && base64 -w 0 "$current/colors.toml")
+shell_colors=$([[ -f $current/shell.toml ]] && base64 -w 0 "$current/shell.toml")
+apply_background
+# the next switch only has to wait for the swap, not for the retints
+flock -u 9
+
+# 4. retint
+failed=()
+run_all() { # commands run in parallel, stdin kept (the browser policy may ask for sudo)
+  local c i pids=()
+  for c; do
+    "$c" <&0 8>&- &
+    pids+=($!)
+  done
+  for i in "${!pids[@]}"; do wait "${pids[i]}" || failed+=("${@:i+1:1}"); done
+}
+still_latest() { [[ -z $generation || $(<"$generation_file") == "$generation" ]] 2>/dev/null; }
+retint_rest() {
+  local detached=${1:-} latest=false
+  # after an intro's reveal, so these don't compete with video decoding
+  [[ -n $intro_token ]] && wait_intro themeIntroStatus "$intro_token" pending
+  morpher-theme-bg-cache </dev/null >/dev/null 2>&1 8>&- 9>&- &
+  # batches one at a time; one whose theme was replaced meanwhile skips its retints,
+  # so an older colour never lands after a newer one
+  exec 8>"$retint_lock"
+  flock 8
+  still_latest && latest=true
+  if [[ $detached == detached ]]; then
+    [[ $latest == true ]] && : >"$log"
+    exec 2>>"$log"
+  fi
+  [[ $latest == true ]] && run_all morpher-theme-set-gnome morpher-theme-set-browser
+  exec 8>&-
+  # hook after the lock: it may switch the theme itself
+  morpher-hook theme-set "$theme" >/dev/null
+  if still_latest && ((${#failed[@]})); then
+    echo "Theme retint failed: ${failed[*]}" >&2
+    [[ $detached == detached ]] && morpher-notification-send -u normal "Theme not applied everywhere" \
+      "${failed[*]} failed. See $log" >/dev/null 2>&1
+  fi
+  return 0
+}
+
+visible=(morpher-restart-terminal morpher-theme-set-tmux morpher-restart-btop)
+# with an intro, Hyprland reloads after playback instead
+[[ -z $intro_token ]] && visible+=(morpher-restart-hyprctl)
+run_all "${visible[@]}"
+# from a terminal: wait for everything (the browser policy can ask for sudo there);
+# from the picker/menu: return now, the rest logs to theme-set.log
+if [[ -t 0 ]]; then
+  retint_rest
+else
+  mkdir -p "${log%/*}"
+  retint_rest detached </dev/null >/dev/null 2>/dev/null 9>&- &
+fi

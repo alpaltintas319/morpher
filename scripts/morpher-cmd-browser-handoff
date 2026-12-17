@@ -1,0 +1,24 @@
+#!/bin/bash
+# morpher:summary=Hand URLs to an already running Chromium-family browser through its socket
+# morpher:args=<browser-exec> [args...]
+# Fails (so the caller starts the browser) when it isn't running, or when
+# flags/profile options mean a plain handoff would land in the wrong place.
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+case $(type -P "$1") in
+  /usr/bin/chromium) profile=chromium flags=chromium-flags.conf ;;
+  /usr/bin/google-chrome-stable) profile=google-chrome flags=chrome-flags.conf ;;
+  /usr/bin/brave) profile=BraveSoftware/Brave-Browser flags=brave-flags.conf ;;
+  /usr/bin/brave-origin) profile=BraveSoftware/Brave-Origin flags=brave-origin-flags.conf ;;
+  /usr/bin/microsoft-edge-stable) profile=microsoft-edge flags=microsoft-edge-stable-flags.conf ;;
+  *) exit 1 ;;
+esac
+shift
+# only harmless flags in the flags files; no other profile
+[[ -n ${CHROME_USER_DATA_DIR:-}${CHROME_CONFIG_HOME:-} ]] && exit 1
+cat "/etc/$flags" "$config/$flags" 2>/dev/null | sed 's/#.*//' | tr -s '[:space:]' '\n' |
+  grep -vE '^(--(ozone-platform|ozone-platform-hint|password-store|enable-features|load-extension)=.*|--no-default-browser-check)?$' | grep -q . && exit 1
+for arg; do [[ $arg == --user-data-dir* ]] && exit 1; done
+socket=$config/$profile/SingletonSocket
+[[ -S $socket && -O $socket ]] || exit 1
+# Chromium's process-singleton message: START\0<cwd>\0browser\0<args...>
+[[ $( { printf 'START\0%s\0browser' "$PWD"; printf '\0%s' "$@"; } | socat -t2 - "UNIX-CONNECT:$socket" 2>/dev/null) == ACK ]]

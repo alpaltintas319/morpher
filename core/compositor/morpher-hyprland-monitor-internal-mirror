@@ -1,0 +1,43 @@
+#!/bin/bash
+# morpher:summary=Enable, disable, toggle, or recover mirroring the internal display to an external monitor
+# morpher:args=<on|off|toggle|recover>
+
+flag=$HOME/.local/state/morpher/toggles/hypr/internal-monitor-mirror.lua
+internal=$(morpher-hyprland-monitor-laptop)
+# the first active external monitor
+external=$(hyprctl monitors -j | jq -r '.[] | select(.name | test("^(eDP|LVDS|DSI)-") | not).name' | head -n 1)
+note() { morpher-notification-send -g 󰍹 "$1"; }
+mirroring() { morpher-hyprland-toggle-enabled internal-monitor-mirror; }
+
+on() {
+  [[ -n $external ]] || { note "No external monitors found for mirror"; exit 1; }
+  [[ -n $internal ]] || { note "No laptop monitor found to mirror"; exit 1; }
+  # both names go into generated Lua: only plain connector names may pass
+  for name in "$internal" "$external"; do
+    [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || { note "Refusing unsafe monitor name"; exit 1; }
+  done
+  morpher-hyprland-toggle internal-monitor-disable off
+  if ! mirroring; then
+    printf 'hl.monitor({ output = "%s", mode = "preferred", position = "auto", scale = 1, mirror = "%s" })\n' "$external" "$internal" >"$flag"
+    note "Mirroring enabled ($external)"
+    morpher-restart-hyprctl
+  fi
+}
+
+off() {
+  if mirroring; then
+    morpher-hyprland-toggle internal-monitor-mirror off
+    note "Extended mode restored"
+  fi
+}
+
+case ${1:-} in
+  on) on ;;
+  off) off ;;
+  toggle) if mirroring; then off; else on; fi ;;
+  recover)
+    if ! morpher-hyprland-monitor-external-active && mirroring; then
+      morpher-hyprland-toggle internal-monitor-mirror off
+    fi ;;
+  *) echo "Usage: $(basename "$0") {on|off|toggle|recover}" >&2; exit 1 ;;
+esac

@@ -1,0 +1,55 @@
+#!/bin/bash
+# Enables/disables a Hyprland output for the Display panel (morpher-compositor monitor-enabled).
+# Uses `hyprctl eval`: with a Lua config, `hyprctl keyword monitor ...` is refused
+# ("keyword can't work with non-legacy parsers").
+#
+# CAUTION: disabling an output only moments after it was plugged in can leave it
+# stuck disabled; only replugging the cable brings it back.
+#
+# Usage:
+#   morpher-monitor-toggle <output> on
+#   morpher-monitor-toggle <output> off
+
+usage() {
+  echo "Usage: morpher-monitor-toggle <output> on|off" >&2
+  exit 1
+}
+
+output="${1:-}"
+state="${2:-}"
+[[ -n $output && ($state == "on" || $state == "off") ]] || usage
+
+# Only a plain connector name may pass through into the Lua eval string or
+# a sed pattern below -- a hostile name could otherwise inject Lua/sed code.
+[[ $output =~ ^[A-Za-z0-9._-]+$ ]] || {
+  echo "Refusing unsafe monitor name: $output" >&2
+  exit 1
+}
+
+monitor_lua="$HOME/.config/hypr/monitors.lua"
+start_marker="-- MORPHER-MONITOR-OVERRIDE:${output} START"
+end_marker="-- MORPHER-MONITOR-OVERRIDE:${output} END"
+
+# Idempotent: drop any previous override block for this output (mirror or
+# enable/disable) before writing a new one.
+if [[ -f $monitor_lua ]]; then
+  sed -i "/^${start_marker//./\\.}\$/,/^${end_marker//./\\.}\$/d" "$monitor_lua"
+fi
+
+if [[ $state == "off" ]]; then
+  hyprctl eval "hl.monitor({ output = \"$output\", disabled = true })" >/dev/null
+  if [[ -f $monitor_lua ]]; then
+    {
+      echo ""
+      echo "$start_marker"
+      echo "hl.monitor({ output = \"$output\", disabled = true })"
+      echo "$end_marker"
+    } >>"$monitor_lua"
+  fi
+else
+  hyprctl eval "hl.monitor({ output = \"$output\", disabled = false, mode = \"preferred\", position = \"auto\" })" >/dev/null
+  # No override left once the block above is removed, so the generic
+  # wildcard rule in monitors.lua (output = "") re-enables it normally.
+fi
+
+hyprctl reload >/dev/null

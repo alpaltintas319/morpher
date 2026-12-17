@@ -1,0 +1,7 @@
+#!/bin/bash
+# morpher:summary=Toggle "fullscreen inside its tile" for the focused window
+# the app thinks it is fullscreen (client = 2) while Hyprland keeps it tiled
+active=$(hyprctl activewindow -j) || exit
+[[ $(jq -r '.fullscreenClient // 0' <<<"$active") == 2 ]] && client=0 || client=2
+hyprctl dispatch "hl.dsp.window.fullscreen_state({ internal = 0, client = $client })" &>/dev/null ||
+  hyprctl dispatch fullscreenstate 0 $client >/dev/null

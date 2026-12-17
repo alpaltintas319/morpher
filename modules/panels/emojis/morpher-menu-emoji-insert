@@ -1,0 +1,14 @@
+#!/bin/bash
+# morpher:summary=Type an emoji into the focused app (via the clipboard + Shift+Insert)
+# morpher:group=menu
+# morpher:args=<emoji>
+# morpher:hidden=true
+[[ -n ${1:-} ]] || exit
+# --foreground keeps the copy alive just long enough for the paste
+printf '%s' "$1" | wl-copy --type text/plain --sensitive --foreground &
+copier=$!
+sleep 0.15
+wtype -M shift -k Insert -m shift 2>/dev/null
+sleep 0.2
+kill "$copier" 2>/dev/null
+exit 0

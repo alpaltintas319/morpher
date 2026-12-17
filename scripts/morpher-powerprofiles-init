@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=At login, apply the remembered power profile for AC or battery
+exec morpher-powerprofiles-set autodetect

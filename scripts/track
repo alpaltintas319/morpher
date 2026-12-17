@@ -1,0 +1,156 @@
+#!/usr/bin/python3
+# morpher:summary=Run a command and show its progress on the notch's edge line
+# morpher:args=<command> [args...]
+# morpher:examples=track yt-dlp URL | track rsync -a --info=progress2 A/ B/ | track make
+"""track <command> [args...]
+
+Runs the command as usual (same output, keys, exit code) and tells the notch
+how it goes: the last "NN%" it prints, or just "busy" if it prints none. Shown
+only after 5 s. Ctrl+C = cancelled, not failed. Nothing is stored: only the
+command's name and, if it fails, its last 3 lines go to the local shell.
+"""
+import fcntl, os, pty, re, select, signal, subprocess, sys, termios, threading, time, tty
+
+SHOW_AFTER = 5
+PCT = re.compile(rb"(?<![\d.])(\d{1,3}(?:\.\d+)?) ?%")
+ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+
+
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+class Reporter(threading.Thread):
+    """Sends the newest state at most ~3x/s, off the output path."""
+
+    def __init__(self, name, window):
+        super().__init__(daemon=True)
+        self.name_, self.window, self.pct = name, window, -1
+        self.stop, self.began, self.shown = threading.Event(), time.monotonic(), False
+
+    def send(self, state, pct, info):
+        sh("morpher-shell", "-q", "activity.jobs", "report", str(os.getpid()), state, str(int(pct)), self.window or "none", info or " ")
+
+    def run(self):
+        last = None
+        while not self.stop.wait(0.3):
+            pct = int(self.pct)
+            if time.monotonic() - self.began >= SHOW_AFTER and pct != last:
+                self.shown, last = True, pct
+                self.send("run", pct, self.name_)
+
+    def end(self, state, info):
+        self.stop.set()
+        self.join(6)
+        if self.shown:
+            self.send(state, 100 if state == "ok" else self.pct, info)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if args else 2
+
+    m = re.search(r'"address": "(0x[0-9a-f]+)"', sh("morpher-compositor", "active-window"))
+    in_tty, out_tty = os.isatty(0), os.isatty(1)
+    real_in, real_out = os.dup(0), os.dup(1)      # redirected ones go straight to the command
+
+    pid, master = pty.fork()
+    if pid == 0:
+        if not in_tty:
+            os.dup2(real_in, 0)
+        if not out_tty:
+            os.dup2(real_out, 1)
+        os.close(real_in), os.close(real_out)
+        try:
+            os.execvp(args[0], args)
+        except OSError as e:
+            os.write(2, f"track: {args[0]}: {e.strerror}\n".encode())
+            os._exit(127)
+    os.close(real_in), os.close(real_out)
+    screen = 1 if out_tty else 2
+
+    rep = Reporter(os.path.basename(args[0]), m.group(1) if m else "")
+    rep.start()
+
+    def resize(*_):
+        for fd in (1, 2, 0):
+            if os.isatty(fd):
+                fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+                return
+
+    stopped = []
+
+    def on_signal(sig, _):                       # closed terminal / kill: take the command along
+        stopped.append(sig)
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            pass
+
+    resize()
+    signal.signal(signal.SIGWINCH, resize)
+    for s in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, on_signal)
+
+    # raw only in the foreground (a background job may not touch the terminal)
+    raw = in_tty and os.tcgetpgrp(0) == os.getpgrp()
+    old = termios.tcgetattr(0) if raw else None
+    if raw:
+        tty.setraw(0)
+    tail, ctrl_c = b"", 0.0
+    try:
+        while True:
+            ready = select.select([master, 0] if raw else [master], [], [])[0]
+            if 0 in ready:
+                keys = os.read(0, 4096)
+                if b"\x03" in keys:
+                    ctrl_c = time.monotonic()
+                if keys:
+                    os.write(master, keys)
+                else:
+                    raw = False
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:                  # EIO = the command closed its terminal
+                    break
+                if not data:
+                    break
+                view = data
+                while view:
+                    view = view[os.write(screen, view):]
+                tail = (tail + data)[-4096:]
+                if b"%" in data:
+                    hits = [float(x) for x in PCT.findall(ANSI.sub(b"", tail))]
+                    hits = [x for x in hits if x <= 100]
+                    if hits:
+                        rep.pct = hits[-1]
+    except OSError:                              # our own terminal went away
+        stopped.append(signal.SIGHUP)
+    finally:
+        if old:
+            try:
+                termios.tcsetattr(0, termios.TCSADRAIN, old)
+            except termios.error:
+                pass
+
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if code < 0:
+        code = 128 - code
+    if code == 0:
+        rep.end("ok", rep.name_)
+    elif stopped or code == 130 or time.monotonic() - ctrl_c < 10 and ctrl_c:
+        rep.end("cancel", "")
+    else:
+        text = ANSI.sub(b"", tail).decode(errors="replace").replace("\r", "\n")
+        lines = [l.strip() for l in text.split("\n") if l.strip()]
+        rep.end("fail", "\n".join([f"{rep.name_} (exit {code})"] + lines[-3:])[:400])
+    return code
+
+
+sys.exit(main())

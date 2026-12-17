@@ -1,0 +1,152 @@
+{
+  "bar": {
+    "centerAnchor": "core.clock",
+    "id": "morpher.notch",
+    "layout": {
+      "center": [
+        {
+          "id": "morpher.indicators"
+        },
+        {
+          "format": "h:mm AP",
+          "formatAlt": "d MMMM 'W'ww yyyy",
+          "id": "core.clock",
+          "verticalFormat": "HH\n—\nmm"
+        },
+        {
+          "id": "core.elsewhen"
+        },
+        {
+          "id": "morpher.weather"
+        },
+        {
+          "id": "core.spacer"
+        },
+        {
+          "id": "morpher.system-update"
+        }
+      ],
+      "left": [
+        {
+          "id": "morpher.menu"
+        },
+        {
+          "id": "core.workspaces"
+        }
+      ],
+      "right": [
+        {
+          "id": "morpher.keyboard-layout"
+        },
+        {
+          "id": "core.tray"
+        },
+        {
+          "id": "morpher.agents"
+        },
+        {
+          "id": "morpher.bluetooth"
+        },
+        {
+          "id": "morpher.network"
+        },
+        {
+          "id": "morpher.audio"
+        },
+        {
+          "id": "morpher.monitor"
+        },
+        {
+          "id": "morpher.power"
+        }
+      ],
+      "centerBegin": [],
+      "centerEnd": [],
+      "tray": []
+    },
+    "position": "top",
+    "transparent": false
+  },
+  "idle": {
+    "lock": 300,
+    "screensaver": 150
+  },
+  "plugins": [
+    {
+      "id": "morpher.notifications"
+    },
+    {
+      "id": "morpher.osd"
+    },
+    {
+      "id": "morpher.clipboard"
+    },
+    {
+      "id": "morpher.emojis"
+    },
+    {
+      "id": "morpher.reminders"
+    },
+    {
+      "id": "morpher.image-picker"
+    },
+    {
+      "id": "morpher.wifiqr"
+    },
+    {
+      "id": "morpher.speedtest"
+    },
+    {
+      "id": "morpher.disk-speedtest"
+    },
+    {
+      "id": "morpher.polkit"
+    },
+    {
+      "id": "morpher.wallpaper"
+    },
+    {
+      "id": "morpher.battery"
+    },
+    {
+      "id": "morpher.idle"
+    },
+    {
+      "id": "morpher.media"
+    },
+    {
+      "id": "morpher.nightlight"
+    },
+    {
+      "id": "morpher.lock"
+    },
+    {
+      "id": "morpher.music"
+    },
+    {
+      "id": "morpher.privacy"
+    },
+    {
+      "id": "morpher.low-battery"
+    },
+    {
+      "id": "morpher.recording"
+    },
+    {
+      "id": "morpher.phone"
+    },
+    {
+      "id": "morpher.vitals"
+    },
+    {
+      "id": "morpher.update"
+    },
+    {
+      "id": "morpher.shelf"
+    },
+    {
+      "id": "morpher.jobs"
+    }
+  ],
+  "version": 1
+}

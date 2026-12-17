@@ -1,0 +1,180 @@
+#!/bin/bash
+# morpher:summary=Generate themed config files from Morpher templates
+# morpher:hidden=true
+# Renders every *.tpl in settings/themed (a file the theme ships wins) into next-theme/. Tokens:
+#   {{ key }} {{ key_strip }} {{ key_rgb }}      a colours.toml value (no #, r,g,b)
+#   {{ mix[_strip|_rgb] a b 30% }}               a blend of two hex colours
+#   {{ hypr_gradient key [fallback] }}           a Hyprland border value (Lua)
+#   {{ shell_gradient key [fallback] }}          "col col [angle]deg" for the shell
+# Then next-theme/shell.<section>.toml files replace that [section] of shell.toml.
+# theme-set waits on this, so values go through REPLY instead of subshells and one
+# awk process renders everything.
+
+themed=$HOME/.config/morpher/settings/themed
+next=$HOME/.local/state/morpher/current/next-theme
+
+MIX='\{\{[[:space:]]*mix(_strip|_rgb)?[[:space:]]+[A-Za-z0-9_]+[[:space:]]+[A-Za-z0-9_]+[[:space:]]+[0-9]+([.][0-9]+)?%?[[:space:]]*\}\}'
+GRADIENT='\{\{[[:space:]]*(hypr_gradient|shell_gradient)[[:space:]]+[^}]+[[:space:]]*\}\}'
+declare -A C
+
+# key or fallback (as a key, else verbatim), else the key itself -> REPLY
+lookup() {
+  if [[ -n ${C[$1]+_} ]]; then REPLY=${C[$1]}
+  elif [[ -n $2 && -n ${C[$2]+_} ]]; then REPLY=${C[$2]}
+  elif [[ -n $2 ]]; then REPLY=$2
+  else REPLY=$1; fi
+}
+# "colA colB -45deg" -> colours (palette names resolved) + angle
+split_gradient() {
+  local part parts
+  colors=() angle=
+  read -ra parts <<<"$1"
+  for part in "${parts[@]}"; do
+    if [[ $part =~ ^-?[0-9]+([.][0-9]+)?deg$ ]]; then
+      angle=${part%deg}
+    else
+      [[ -n ${C[$part]+_} ]] && part=${C[$part]}
+      colors+=("$part")
+    fi
+  done
+}
+gradient() { # fn key fallback -> REPLY
+  local spec i
+  lookup "$2" "$3"
+  spec=$REPLY
+  split_gradient "$spec"
+  if ((${#colors[@]} == 0)); then
+    [[ $1 == hypr_gradient ]] && REPLY="\"$spec\"" || REPLY=$spec
+  elif [[ $1 == shell_gradient ]]; then
+    REPLY="${colors[*]}${angle:+ ${angle}deg}"
+  elif ((${#colors[@]} == 1)); then
+    REPLY="\"${colors[0]}\""
+  else
+    REPLY='{ colors = {'
+    for i in "${!colors[@]}"; do
+      ((i)) && REPLY+=','
+      REPLY+=" \"${colors[i]}\""
+    done
+    REPLY+=' }'
+    [[ -n $angle ]] && REPLY+=", angle = $angle"
+    REPLY+=' }'
+  fi
+}
+
+# shell.<section>.toml: its body replaces [section] in shell.toml (appended when absent)
+override_shell_sections() {
+  local f section body tmp
+  [[ -f $next/shell.toml ]] || return
+  for f in "$next"/shell.*.toml; do
+    [[ -f $f ]] || continue
+    section=${f##*/shell.}
+    section=${section%.toml}
+    [[ $section =~ ^[A-Za-z0-9_-]+$ ]] || continue
+    tmp=$(mktemp) body=$(mktemp)
+    awk -v s="$section" '
+      /^[[:space:]]*\[[^]]+\][[:space:]]*($|#)/ && $0 ~ "^[[:space:]]*\\[" s "\\][[:space:]]*($|#)" { next }
+      { print }' "$f" >"$body"
+    awk -v s="$section" -v body="$body" '
+      function emit() {
+        if (done) return
+        print "[" s "]"
+        while ((getline l < body) > 0) print l
+        close(body)
+        done = 1
+      }
+      /^[[:space:]]*\[[^]]+\][[:space:]]*($|#)/ {
+        if (inside) { emit(); inside = 0 }
+        if ($0 ~ "^[[:space:]]*\\[" s "\\][[:space:]]*($|#)") { inside = 1; next }
+      }
+      !inside { print }
+      END { if (inside || !done) { if (NR > 0) print ""; emit() } }' "$next/shell.toml" >"$tmp"
+    mv "$tmp" "$next/shell.toml"
+    rm "$body"
+  done
+}
+
+if [[ -f $next/colors.toml ]]; then
+  shopt -s nullglob
+  templates=("$themed"/*.tpl)
+  values=$(mktemp) mixes=$(mktemp)
+  while IFS=$'\t' read -r k v; do C[$k]=$v; done < <(morpher-theme-color --file "$next/colors.toml" --all)
+
+  # token \x1f value per line (tokens may hold tabs)
+  {
+    for k in "${!C[@]}"; do
+      v=${C[$k]}
+      printf '{{ %s }}\037%s\n{{ %s_strip }}\037%s\n' "$k" "$v" "$k" "${v#\#}"
+      if [[ $v =~ ^#[0-9A-Fa-f]{6}$ ]]; then
+        printf '{{ %s_rgb }}\037%d,%d,%d\n' "$k" "0x${v:1:2}" "0x${v:3:2}" "0x${v:5:2}"
+      fi
+    done
+    # function tokens, each distinct one once; mixes are computed by awk
+    declare -A seen=()
+    ((${#templates[@]})) && while IFS= read -r t; do
+      [[ -n ${seen[$t]:-} ]] && continue
+      seen[$t]=1
+      inner=${t#\{\{}
+      inner=${inner%\}\}}
+      if [[ $t =~ ^$MIX$ ]]; then
+        read -r fn a b amount <<<"$inner"
+        [[ ${C[$a]:-} =~ ^#[0-9A-Fa-f]{6}$ && ${C[$b]:-} =~ ^#[0-9A-Fa-f]{6}$ ]] &&
+          printf '%s\037%s\037%s\037%s\037%s\n' "$t" "$fn" "${C[$a]}" "${C[$b]}" "$amount" >>"$mixes"
+      else
+        read -r fn key fallback <<<"$inner"
+        gradient "$fn" "$key" "$fallback"
+        printf '%s\037%s\n' "$t" "$REPLY"
+      fi
+    done < <(grep -hEo "$MIX|$GRADIENT" "${templates[@]}" 2>/dev/null)
+  } >"$values"
+
+  # template -> output pairs, first template per name wins, theme files are kept
+  declare -A taken=()
+  pairs=()
+  for t in "${templates[@]}"; do
+    name=${t##*/}
+    name=${name%.tpl}
+    [[ -f $next/$name || -n ${taken[$name]:-} ]] && continue
+    taken[$name]=1
+    pairs+=("$t" "$next/$name")
+  done
+
+  # every {{ ... }} span is looked up whole; unknown ones stay as written
+  ((${#pairs[@]})) && awk -v values="$values" -v mixes="$mixes" '
+    function h(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+    function ch(x, i) { return h(substr(x, i, 1)) * 16 + h(substr(x, i + 1, 1)) }
+    function mix(a, b, t) {
+      a = substr(a, 2); b = substr(b, 2)
+      if (t ~ /%$/) { sub(/%$/, "", t); t /= 100 } else { t += 0; if (t > 1) t /= 100 }
+      if (t < 0) t = 0; if (t > 1) t = 1
+      return sprintf("#%02x%02x%02x", int(ch(a,1)*(1-t) + ch(b,1)*t + 0.5), int(ch(a,3)*(1-t) + ch(b,3)*t + 0.5), int(ch(a,5)*(1-t) + ch(b,5)*t + 0.5))
+    }
+    function render(line,    out, open, span, tok) {
+      out = ""
+      while ((open = index(line, "{{")) > 0) {
+        if (!(span = index(substr(line, open + 2), "}}"))) break
+        tok = substr(line, open, span + 3)
+        if (tok in val) { out = out substr(line, 1, open - 1) val[tok]; line = substr(line, open + length(tok)) }
+        else { out = out substr(line, 1, open); line = substr(line, open + 1) }
+      }
+      return out line
+    }
+    BEGIN {
+      while ((getline r < values) > 0) { s = index(r, "\037"); val[substr(r, 1, s - 1)] = substr(r, s + 1) }
+      while ((getline r < mixes) > 0) {
+        split(r, f, "\037")
+        v = mix(f[3], f[4], f[5])
+        if (f[2] == "mix_strip") v = substr(v, 2)
+        else if (f[2] == "mix_rgb") v = sprintf("%d,%d,%d", ch(v, 2), ch(v, 4), ch(v, 6))
+        val[f[1]] = v
+      }
+      for (i = 1; i < ARGC; i += 2) {
+        # RT keeps a missing final newline missing; an empty template still makes a file
+        while ((getline line < ARGV[i]) > 0) printf "%s%s", render(line), RT > ARGV[i + 1]
+        close(ARGV[i]); printf "" >> ARGV[i + 1]; close(ARGV[i + 1])
+      }
+      exit
+    }' "${pairs[@]}"
+  rm "$values" "$mixes"
+fi
+
+override_shell_sections

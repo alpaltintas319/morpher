@@ -1,0 +1,7 @@
+#!/bin/bash
+# morpher:summary=Succeed when Docker needs sudo (--configured: when the user is not in the docker group)
+case ${1:-} in
+  "") [[ ! -w /var/run/docker.sock ]] ;;
+  --configured) ! id -nG "$USER" 2>/dev/null | grep -qw docker ;;
+  *) echo "usage: morpher-sudo-docker [--configured]" >&2; exit 2 ;;
+esac

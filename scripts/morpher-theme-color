@@ -1,0 +1,139 @@
+#!/bin/bash
+# morpher:summary=Resolve semantic colors from an Morpher theme colors.toml
+# morpher:args=[--file <colors.toml>] (--all | --raw | <key> [fallback])
+# morpher:hidden=true
+#
+# The one colors.toml reader: templates, OSC sequences, tmux, GNOME and previews all
+# resolve the same palette through it.
+#   --all            every resolved key<TAB>value (sorted)
+#   --raw            only the pairs the file defines
+#   <key> [fallback] one value; the fallback is tried as a key first, then used as is
+# Mode: `mode`, else legacy `theme_type`, else a light.mode file beside it, else the
+# background's brightness, else dark.
+
+file=$HOME/.local/state/morpher/current/theme/colors.toml
+out= key= fallback=
+usage() { echo "Usage: morpher-theme-color [--file <colors.toml>] (--all | --raw | <key> [fallback])"; }
+while (($#)); do
+  case $1 in
+    --file) file=${2:-}; shift 2 ;;
+    --all) out=all; shift ;;
+    --raw) out=raw; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *)
+      if [[ -z $key ]]; then key=$1
+      elif [[ -z $fallback ]]; then fallback=$1
+      else usage >&2; exit 1; fi
+      shift ;;
+  esac
+done
+[[ -z $out && -z $key ]] || [[ -n $out && -n $key ]] && { usage >&2; exit 1; }
+
+declare -A C
+
+# mix two hex colours; amount = 0.3 or 30%
+mix() {
+  awk -v a="${1#\#}" -v b="${2#\#}" -v t="$3" '
+    function h(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+    function ch(x, i) { return h(substr(x, i, 1)) * 16 + h(substr(x, i + 1, 1)) }
+    BEGIN {
+      if (t ~ /%$/) { sub(/%$/, "", t); t /= 100 } else { t += 0; if (t > 1) t /= 100 }
+      if (t < 0) t = 0; if (t > 1) t = 1
+      printf "#%02x%02x%02x\n", int(ch(a,1)*(1-t) + ch(b,1)*t + 0.5), int(ch(a,3)*(1-t) + ch(b,3)*t + 0.5), int(ch(a,5)*(1-t) + ch(b,5)*t + 0.5)
+    }'
+}
+# set if empty
+or() { [[ ${C[$1]} ]] || C[$1]=$2; }
+alias_of() { or "$1" "${C[$2]}"; }
+
+# values end up as sed replacement text: no delimiter, backslash or &
+if [[ -f $file ]]; then
+  while IFS='=' read -r k v; do
+    k=${k//[\"\' ]/}
+    [[ $k && $k != \#* ]] || continue
+    if [[ $v == *[\"\']* ]]; then
+      v=${v#*[\"\']}
+      v=${v%%[\"\']*}
+    else
+      v=${v#"${v%%[![:space:]]*}"}
+      v=${v%"${v##*[![:space:]]}"}
+    fi
+    if [[ ! $k =~ ^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]+$ ]]; then
+      echo "morpher-theme-color: skipping key with unsupported characters" >&2
+      continue
+    fi
+    if [[ ! $v =~ ^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#(),._+/%\ -]*$ ]]; then
+      printf 'morpher-theme-color: skipping %s: unsupported characters in value\n' "$k" >&2
+      continue
+    fi
+    C[$k]=$v
+    [[ $out == raw ]] && printf '%s\t%s\n' "$k" "$v"
+  done <"$file"
+fi
+[[ $out == raw ]] && exit 0
+
+# short legacy names (canonical wins when both exist)
+short=(background:bg dark_background:dark_bg darker_background:darker_bg lighter_background:lighter_bg
+  foreground:fg dark_foreground:dark_fg light_foreground:light_fg bright_foreground:bright_fg)
+for p in "${short[@]}"; do alias_of "${p%%:*}" "${p#*:}"; done
+# ANSI-only themes
+or background "${C[color0]}"
+or foreground "${C[color7]}"
+[[ ${C[background]} ]] && C[color0]=${C[background]}
+[[ ${C[foreground]} ]] && C[color7]=${C[foreground]}
+for p in red:color1 green:color2 yellow:color3 blue:color4 magenta:color5 cyan:color6 bright_red:color9 \
+  bright_green:color10 bright_yellow:color11 bright_blue:color12 bright_magenta:color13 bright_cyan:color14; do
+  alias_of "${p%%:*}" "${p#*:}"
+done
+alias_of magenta purple
+alias_of bright_magenta bright_purple
+
+or light_foreground "${C[color7]:-${C[foreground]}}"
+or bright_foreground "${C[color15]:-${C[foreground]}}"
+C[cursor]=${C[bright_foreground]}
+or lighter_background "${C[color0]:-${C[background]}}"
+or dark_foreground "${C[color8]:-${C[foreground]}}"
+or muted "${C[color8]:-${C[dark_foreground]}}"
+or selection "${C[selection_background]:-${C[color8]:-${C[color0]:-${C[background]}}}}"
+or selection_background "${C[selection]}"
+or selection_foreground "${C[bright_foreground]}"
+or orange "${C[yellow]}"
+[[ ${C[brown]} ]] || C[brown]=$(mix "${C[orange]}" "#000000" 50%)
+# derived shades
+[[ ${C[dark_background]} ]] || C[dark_background]=$(mix "${C[background]}" "#000000" 25%)
+[[ ${C[darker_background]} ]] || C[darker_background]=$(mix "${C[background]}" "#000000" 50%)
+for c in red yellow green cyan blue magenta; do
+  [[ ${C[bright_$c]} ]] || C[bright_$c]=$(mix "${C[$c]}" "#ffffff" 20%)
+done
+alias_of purple magenta
+alias_of bright_purple bright_magenta
+# ANSI names for consumers that still ask for them
+for p in color0:background color1:red color2:green color3:yellow color4:blue color5:magenta color6:cyan \
+  color7:foreground color8:muted color9:bright_red color10:bright_green color11:bright_yellow \
+  color12:bright_blue color13:bright_magenta color14:bright_cyan color15:bright_foreground; do
+  alias_of "${p%%:*}" "${p#*:}"
+done
+# and the short names
+for p in "${short[@]}"; do [[ ${C[${p%%:*}]} ]] && C[${p#*:}]=${C[${p%%:*}]}; done
+
+or mode "${C[theme_type]}"
+if [[ -z ${C[mode]} ]]; then
+  if [[ -f $(dirname "$file")/light.mode ]]; then
+    C[mode]=light
+  elif [[ ${C[background]} =~ ^#[0-9A-Fa-f]{6}$ ]]; then
+    bg=${C[background]#\#}
+    (($((16#${bg:0:2})) + $((16#${bg:2:2})) + $((16#${bg:4:2})) > 382)) && C[mode]=light || C[mode]=dark
+  else
+    C[mode]=dark
+  fi
+fi
+C[theme_type]=${C[mode]}
+
+if [[ $out == all ]]; then
+  while IFS= read -r k; do printf '%s\t%s\n' "$k" "${C[$k]}"; done < <(printf '%s\n' "${!C[@]}" | LC_ALL=C sort)
+  exit 0
+fi
+value=${C[$key]:-}
+[[ -z $value && -n $fallback ]] && value=${C[$fallback]:-$fallback}
+[[ -n $value ]] || exit 1
+printf '%s\n' "$value"

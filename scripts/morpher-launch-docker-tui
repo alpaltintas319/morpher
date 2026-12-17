@@ -1,0 +1,4 @@
+#!/bin/bash
+# morpher:summary=Open lazydocker (as root via polkit when Docker needs it)
+if morpher-sudo-docker; then exec pkexec /usr/bin/env TERM="${TERM:-xterm-256color}" lazydocker; fi
+exec lazydocker

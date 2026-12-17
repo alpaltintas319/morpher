@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Succeed in clamshell mode: lid closed with an external monitor plugged in
+morpher-hw-laptop-closed && morpher-hw-external-monitors

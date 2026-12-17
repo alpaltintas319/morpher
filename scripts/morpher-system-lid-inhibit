@@ -1,0 +1,61 @@
+#!/bin/bash
+# morpher:summary=Keep logind from suspending on lid close while a display it misses is in use
+# morpher:group=system
+# morpher:hidden=true
+# logind treats a closed lid as docked only for external displays on connector types it
+# knows (HDMI, DP, DVI, VGA...). USB-C displays can come up as "USB" or "Unknown"
+# connectors, so logind would suspend a laptop still in use on one. While such a
+# display is enabled (and logind would ignore a docked lid), hold its
+# handle-lid-switch inhibitor in a user unit. Released with the lid still shut, logind
+# suspends at once. A compositor or logind that doesn't answer changes nothing.
+
+unit=morpher-lid-inhibit.service
+drm=${MORPHER_DRM_PATH:-/sys/class/drm}
+cgroup=${MORPHER_CGROUP_PATH:-/proc/self/cgroup}
+
+# connected connectors of types logind doesn't count, named as Hyprland names them
+# (card2-USB-2 -> USB-2); DVI-A and Composite are on its list but fused by a missing comma
+outputs=$(for s in "$drm"/card*-*/status; do
+  [[ -r $s ]] || continue
+  c=${s%/status}
+  c=${c##*/}
+  case $c in card*-USB-* | card*-Unknown-* | card*-DVI-A-* | card*-Composite-*) ;; *) continue ;; esac
+  [[ $(<"$s") == connected ]] && printf '%s\n' "${c#card*-}"
+done)
+
+# in use = enabled in Hyprland (DPMS-blanked still counts, switched off doesn't)
+in_use=0
+if [[ -n $outputs ]]; then
+  monitors=$(morpher-compositor monitors all 2>/dev/null) || exit 0
+  [[ -n $monitors ]] || exit 0
+  jq -e --arg outputs "$outputs" '($outputs | split("\n")) as $n | any(.[]; .disabled == false and (.name | IN($n[])))' \
+    <<<"$monitors" >/dev/null 2>&1
+  case $? in 0) in_use=1 ;; 1) ;; *) exit 0 ;; esac
+fi
+
+wanted=0
+if ((in_use)) && morpher-hw-laptop; then
+  docked=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitchDocked 2>/dev/null) || exit 0
+  [[ -n $docked ]] || exit 0
+  [[ $docked == 's "ignore"' ]] && wanted=1
+fi
+
+held() { systemctl --user is-active --quiet "$unit"; }
+if ((wanted)); then
+  held && exit 0
+  # bound to the watcher's own user unit, so a dead watcher can't leave the lid
+  # inhibited until logout (systemd-run unquotes, so escaped names get doubled \)
+  bind=()
+  read -r cg 2>/dev/null <"$cgroup"
+  u=${cg##*/}
+  if [[ $cg == */user@*.service/* && ($u == *.scope || $u == *.service) ]]; then
+    u=${u//\\/\\\\}
+    bind=("--property=BindsTo=$u" "--property=After=$u")
+  fi
+  systemd-run --user --quiet --collect --unit="$unit" --description="Morpher clamshell lid inhibitor" \
+    --property=PartOf=graphical-session.target "${bind[@]}" \
+    systemd-inhibit --no-ask-password --what=handle-lid-switch --mode=block \
+    --who=Morpher --why="External display in use" sleep infinity
+elif held; then
+  systemctl --user stop "$unit"
+fi

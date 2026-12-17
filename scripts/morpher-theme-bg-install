@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Open the current theme's user background folder
+dir=$HOME/.config/morpher/settings/wallpapers/$(cat "$HOME/.local/state/morpher/current/theme.name")
+mkdir -p "$dir"
+nautilus "$dir"

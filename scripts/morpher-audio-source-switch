@@ -1,0 +1,7 @@
+#!/bin/bash
+# morpher:summary=Move media control to the next (or previous) playing player
+case ${1:-next} in
+  next) morpher-shell media sourceSwitch ;;
+  previous) morpher-shell media sourceSwitchPrevious ;;
+  *) echo "usage: morpher-audio-source-switch [next|previous]" >&2; exit 1 ;;
+esac

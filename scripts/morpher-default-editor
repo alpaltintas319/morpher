@@ -1,0 +1,25 @@
+#!/bin/bash
+# morpher:summary=Show or set the default editor (morpher-launch-editor uses it)
+# morpher:args=[cursor|zed|sublime_text|helix|vim|emacs|nvim]
+[[ ${1:-} == --install ]] && shift
+file=~/.local/state/morpher/defaults/editor
+if (( $# == 0 )); then
+  editor=
+  [[ -f $file ]] && read -r editor <"$file"
+  [[ $editor == sublime_text ]] && editor=subl
+  echo "${editor:-nvim}"
+  exit 0
+fi
+case $1 in
+  cursor) editor=cursor name=Cursor glyph= ;;
+  zed | zeditor) editor=zeditor name=Zed glyph= ;;
+  sublime_text | subl) editor=subl name="Sublime Text" glyph= ;;
+  helix) editor=helix name=Helix glyph= ;;
+  vim) editor=vim name=Vim glyph= ;;
+  emacs) editor=emacs name=Emacs glyph= ;;
+  nvim) editor=nvim name=Neovim glyph= ;;
+  *) echo "Usage: morpher-default-editor <cursor|zed|sublime_text|helix|vim|emacs|nvim>"; exit 1 ;;
+esac
+command -v "$editor" &>/dev/null || { echo "$name is not installed; install it first" >&2; exit 1; }
+mkdir -p "${file%/*}" && echo "$editor" >"$file"
+morpher-notification-send -g "$glyph" "$name is now the default editor"

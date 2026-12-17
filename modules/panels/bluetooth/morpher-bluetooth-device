@@ -1,0 +1,15 @@
+#!/bin/bash
+# morpher:summary=Pair, connect, disconnect or forget a Bluetooth device
+# morpher:args=pair|connect|disconnect|forget <address>
+action=$1 address=$2
+[[ $action == @(pair|connect|disconnect|forget) && $address =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] ||
+  { echo "usage: morpher-bluetooth-device pair|connect|disconnect|forget <address>" >&2; exit 1; }
+bt() { local t=$1; shift; timeout "$t" bluetoothctl "$@" &>/dev/null; }
+power_on() { [[ $(timeout 2s bluetoothctl show 2>/dev/null) == *"Powered: yes"* ]] || morpher-bluetooth-power on; }
+case $action in
+  pair) power_on; bt 20s pair "$address"; bluetoothctl trust "$address" &>/dev/null; bt 20s connect "$address" ;;
+  connect) power_on; bluetoothctl trust "$address" &>/dev/null; bt 20s connect "$address" ;;
+  disconnect) bt 10s disconnect "$address" ;;
+  forget) power_on; bt 10s disconnect "$address"; bt 10s remove "$address" ;;
+esac
+exit 0

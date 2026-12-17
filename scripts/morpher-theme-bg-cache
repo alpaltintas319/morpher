@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Cache background switcher thumbnails for the current theme
+morpher-menu-images --cache-only "$(morpher-theme-wallpapers "$(cat "$HOME/.local/state/morpher/current/theme.name" 2>/dev/null)")"

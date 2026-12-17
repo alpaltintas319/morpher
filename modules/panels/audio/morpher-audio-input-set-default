@@ -1,0 +1,13 @@
+#!/bin/bash
+# morpher:summary=Make a microphone the default and move running recordings to it
+# morpher:args=<node-id> <source-name>
+[[ -n $1 && -n $2 ]] || { echo "usage: morpher-audio-input-set-default <node-id> <source-name>" >&2; exit 1; }
+wpctl set-default "$1" 2>/dev/null
+pactl set-default-source "$2" 2>/dev/null
+# streams in a link group (loopbacks, filters) follow their group, not us
+LC_ALL=C pactl list source-outputs 2>/dev/null | awk '
+  /^Source Output #/ { if (id != "" && !grouped) print id; id = substr($3, 2); grouped = 0 }
+  /node\.link-group = / { grouped = 1 }
+  END { if (id != "" && !grouped) print id }' |
+  while read -r stream; do pactl move-source-output "$stream" "$2" 2>/dev/null; done
+exit 0

@@ -1,0 +1,63 @@
+#!/bin/bash
+# morpher:summary=Lock before suspend and wait for the session lock to become secure
+# morpher:group=system
+# morpher:hidden=true
+# [budget-ms] Asks the shell to lock and polls until it reports secure. logind stops
+# honouring the delay inhibitor after InhibitDelayMaxUSec and suspends anyway, so every
+# call is clamped to what is left of the budget (that window minus a fifth, at least
+# 1 s, for logind; capped at 12 s). Not secure in time = a critical notification for
+# the screen the user unlocks into, and exit 1.
+
+cap=12000
+budget() {
+  local w
+  w=$(timeout --kill-after=0.1s 1s busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager InhibitDelayMaxUSec 2>/dev/null)
+  w=${w##* }
+  [[ $w =~ ^[0-9]+$ ]] && ((w > 0)) || w=5000000
+  w=$((w / 1000))
+  w=$((w - (w / 5 > 1000 ? w / 5 : 1000)))
+  ((w < cap)) && echo "$w" || echo "$cap"
+}
+budget_ms=${1:-$(budget)}
+[[ $budget_ms =~ ^[0-9]+$ ]] && ((budget_ms >= 1 && budget_ms <= cap)) || budget_ms=$(budget)
+# EPOCHREALTIME uses the locale's decimal mark: keep digits only
+deadline=$((10#${EPOCHREALTIME//[!0-9]/} / 1000 + budget_ms))
+left() { echo $((deadline - 10#${EPOCHREALTIME//[!0-9]/} / 1000)); }
+
+ipc() { # limit-ms args...
+  local limit=$1 rest s
+  shift
+  rest=$(left)
+  ((rest > 0)) || return 1
+  ((limit < rest)) || limit=$rest
+  printf -v s '%d.%03d' $((limit / 1000)) $((limit % 1000))
+  MORPHER_SHELL_IPC_TIMEOUT=$s timeout --kill-after=0.1s "$s" morpher-shell "$@"
+}
+fail() { # journal reason, notification text
+  printf 'morpher-system-sleep-lock: suspending without a secure lock (%s)\n' "$1" >&2
+  morpher-notification-send -u critical -g 󰌾 "Screen did not lock before suspend" "$2" >/dev/null 2>&1
+  exit 1
+}
+# the shell answers a refusal on stdout with exit 0; asking again is harmless
+request() {
+  [[ $(ipc 1000 lock lock 2>/dev/null) == missing-pam ]] &&
+    fail "no lock screen is configured" "The session was left unlocked (no lock screen is configured)."
+}
+state() {
+  jq -r 'if .secure == true then "secure" elif .requested == true then "locking" else "idle" end' \
+    <<<"$(ipc 500 lock status 2>/dev/null)" 2>/dev/null
+}
+
+# lock first: a stalled Hyprland IPC around the lid must not eat the window
+request
+timeout --kill-after=0.1s 0.4s morpher-hyprland-monitor-clamshell >/dev/null 2>&1
+while (($(left) > 0)); do
+  case $(state) in
+    secure) exit 0 ;;
+    locking) ;;
+    *) request ;;
+  esac
+  sleep 0.1
+done
+fail "the shell did not secure the session within ${budget_ms}ms" "The session was left unlocked (the shell did not secure the session within ${budget_ms}ms)."

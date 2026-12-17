@@ -1,0 +1,11 @@
+#!/bin/bash
+# morpher:summary=Succeed when the laptop lid is closed
+shopt -s nullglob
+states=(/proc/acpi/button/lid/*/state)
+if (( ${#states[@]} )); then
+  for state in "${states[@]}"; do [[ $(<"$state") == *closed* ]] && exit 0; done
+  exit 1
+fi
+# no ACPI lid: ask logind (it knows about input-device lid switches)
+[[ $(busctl --timeout=2 get-property org.freedesktop.login1 /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager LidClosed 2>/dev/null) == "b true" ]]

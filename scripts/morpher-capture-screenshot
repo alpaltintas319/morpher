@@ -1,0 +1,27 @@
+#!/bin/bash
+# morpher:summary=Take a screenshot: pick a region, window or monitor; it is saved, copied and put on the shelf for 10 minutes
+# morpher:args=[smart|region|windows|fullscreen]
+# Pressing the key again while picking cancels.
+dir=${MORPHER_SCREENSHOT_DIR:-$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots}
+
+if pgrep -x slurp >/dev/null; then pkill -x slurp; exit 0; fi
+
+mode=smart
+for arg; do
+  case $arg in smart | region | windows | fullscreen) mode=$arg ;; esac
+done
+
+app=$(morpher-compositor active-window 2>/dev/null | jq -r '.class // empty' 2>/dev/null | tr -c 'A-Za-z0-9._\n-' '_')
+app=${app##*.}
+{ read -r freezer; read -r rect; } < <(morpher-capture-region "$mode" --keep-freeze)
+unfreeze() { [[ -n $freezer ]] && kill "$freezer" 2>/dev/null; }
+trap unfreeze EXIT
+[[ -n $rect ]] || exit 1
+
+mkdir -p "$dir"
+file=$dir/screenshot-$(date +%Y-%m-%d_%H-%M-%S)${app:+-$app}.png
+grim -g "$rect" "$file" || exit 1
+unfreeze
+wl-copy --type image/png <"$file"
+morpher-shell -q activity.shelf shot "$file" >/dev/null 2>&1
+exit 0

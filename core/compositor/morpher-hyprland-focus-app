@@ -1,0 +1,9 @@
+#!/bin/bash
+# morpher:summary=Focus the most recent window whose class (or agent title) matches
+# morpher:args=<pattern>
+[[ -n ${1:-} ]] || { echo "usage: morpher-hyprland-focus-app <pattern>" >&2; exit 1; }
+address=$(hyprctl clients -j 2>/dev/null | jq -r --arg p "$1" '
+  def m($v): ($v // "") | test($p; "i");
+  sort_by(.focusHistoryID) | first((.[] | select(m(.class))), (.[] | select(.initialClass == "org.morpher.agent" and m(.initialTitle)))).address // empty')
+[[ -n $address ]] || exit 1
+hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" &>/dev/null || hyprctl dispatch focuswindow "address:$address" >/dev/null

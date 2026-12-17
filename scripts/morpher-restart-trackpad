@@ -1,0 +1,26 @@
+#!/bin/bash
+# morpher:summary=Reset a stuck touchpad by rebinding its I2C driver
+# morpher:requires-sudo=true
+echo "Releasing the trackpad in Hyprland..."
+morpher-toggle-input-device touchpad cycle
+# only devices udev calls a touchpad: keyboards/touchscreens share this driver
+driver=/sys/bus/i2c/drivers/i2c_hid_acpi
+for dev in "$driver"/i2c-*; do
+  [[ -e $dev ]] || continue
+  touchpad=0
+  for input in "$dev"/*/input/input*; do
+    udevadm info --query=property "$input" 2>/dev/null | grep -qx ID_INPUT_TOUCHPAD=1 && { touchpad=1; break; }
+  done
+  (( touchpad )) || continue
+  name=${dev##*/}
+  echo "Resetting $name via i2c_hid_acpi unbind/rebind..."
+  echo "$name" | sudo tee "$driver/unbind" >/dev/null
+  sleep 1
+  echo "$name" | sudo tee "$driver/bind" >/dev/null
+  echo "Done"
+done
+# Intel THC touchpads
+if lsmod | grep -q intel_quicki2c; then
+  echo "Reloading intel_quicki2c..."
+  sudo modprobe -r intel_quicki2c && sudo modprobe intel_quicki2c
+fi

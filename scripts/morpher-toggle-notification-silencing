@@ -1,0 +1,4 @@
+#!/bin/bash
+# morpher:summary=Toggle notification do-not-disturb
+morpher-shell notifications toggleDnd &>/dev/null
+morpher-shell -q core.indicators refresh

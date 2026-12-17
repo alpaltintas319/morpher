@@ -1,0 +1,52 @@
+#!/bin/bash
+# morpher:summary=Pick one or multiple options from a menu
+# morpher:group=menu
+# morpher:name=select
+# morpher:args=prompt [option...] [-- --width <pixels> --maxheight <pixels>]
+# morpher:examples=morpher menu select Format jpg png|morpher-menu-select Resolution 4k 1080p 720p -- --width 400
+# Opens the shell menu as a picker and prints the pick (exit 1 if none). Options come
+# as arguments or, when there are none, one per stdin line. An option may be
+# "<glyph><TAB><label>" and may add "<TAB><subtext>": the glyph is shown, never
+# returned; with a subtext the result is "<label><TAB><subtext>".
+
+set -euo pipefail
+usage() { echo "Usage: morpher-menu-select <prompt> [option...] [-- menu args...]" >&2; exit 1; }
+(($#)) || usage
+prompt=$1
+shift
+options=() width= height=
+while (($#)); do
+  if [[ $1 == -- ]]; then
+    shift
+    while (($#)); do
+      case $1 in
+        --width | --height | --maxheight)
+          (($# > 1)) || { echo "morpher-menu-select: $1 requires a value" >&2; exit 1; }
+          [[ $1 == --width ]] && width=$2 || height=$2
+          shift ;;
+      esac
+      shift
+    done
+    break
+  fi
+  options+=("$1")
+  shift
+done
+((${#options[@]})) || [[ -t 0 ]] || mapfile -t options
+((${#options[@]})) || usage
+
+# like perl's int(): the leading integer, else 0
+int() { [[ $1 =~ ^[[:space:]]*([+-]?)([0-9]+) ]] && echo $((${BASH_REMATCH[1]:-+}10#${BASH_REMATCH[2]})) || echo 0; }
+picked=$(mktemp) done_file=$(mktemp)
+rm -f "$done_file"
+trap 'rm -f "$picked" "$done_file"' EXIT
+payload=$(jq -nc --arg prompt "$prompt" --arg sel "$picked" --arg done "$done_file" \
+  --arg w "${width:+$(int "$width")}" --arg h "${height:+$(int "$height")}" '
+  {mode: "select", prompt: $prompt, options: $ARGS.positional, multiple: false, selected: [],
+   onChange: [], changeKey: "", selectionFile: $sel, doneFile: $done}
+  + (if $w != "" then {width: ($w | tonumber)} else {} end)
+  + (if $h != "" then {maxHeight: ($h | tonumber)} else {} end)' --args "${options[@]}")
+morpher-shell shell summon core.menu "$payload" >/dev/null || exit 2
+until [[ -e $done_file ]]; do sleep 0.05; done
+[[ -s $picked ]] || exit 1
+cat "$picked"

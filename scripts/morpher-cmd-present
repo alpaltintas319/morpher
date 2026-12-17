@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Succeed when every named command is installed
+for cmd in "$@"; do command -v -- "$cmd" &>/dev/null || exit 1; done

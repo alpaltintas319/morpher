@@ -1,0 +1,126 @@
+#!/bin/bash
+# morpher:summary=Show, set, or adjust focused Hyprland monitor scaling
+# morpher:args=[up|down|SCALE]
+# morpher:examples=morpher hyprland monitor scaling | morpher hyprland monitor scaling 1.6 | morpher hyprland monitor scaling up | morpher hyprland monitor scaling down
+
+presets="1 1.25 1.6 2 3 4"
+state=${XDG_STATE_HOME:-$HOME/.local/state}/morpher
+usage() { echo "Usage: morpher-hyprland-monitor-scaling [up|down|SCALE]"; }
+focused() { hyprctl monitors -j | jq -e -c '.[] | select(.focused == true)'; }
+
+# Hyprland only takes scales that divide the mode into whole logical pixels (1/120 steps):
+# divisors of gcd(w*120, h*120). clean() rounds up to the next one.
+CLEAN='function gcd(a, b, t) { while (b) { t = a % b; a = b; b = t } return a }
+function clean(s,    g, k) {
+  g = gcd(W * 120, H * 120); k = int(s * 120 + 0.5)
+  if (k > g) k = g
+  while (g % k != 0) k++
+  return k / 120
+}'
+
+# the preset after/before the one nearest the current scale; presets that clean to the same
+# value count once, under the label closest to it
+step() { # direction scale width height
+  awk -v dir="$1" -v cur="$2" -v W="$3" -v H="$4" -v list="$presets" "$CLEAN"'
+  BEGIN {
+    count = split(list, p, " ")
+    for (i = 1; i <= count; i++) {
+      e = clean(p[i]); key = sprintf("%.8f", e); d = p[i] - e; if (d < 0) d = -d
+      if (!(key in at)) { at[key] = ++n; eff[n] = e; label[n] = p[i]; dist[n] = d }
+      else if (d < dist[at[key]]) { label[at[key]] = p[i]; dist[at[key]] = d }
+    }
+    best = 1; bd = 1e9
+    for (i = 1; i <= n; i++) { d = cur - eff[i]; if (d < 0) d = -d; if (d < bd) { bd = d; best = i } }
+    print label[dir == "next" ? (best < n ? best + 1 : n) : (best > 1 ? best - 1 : 1)]
+  }'
+}
+
+# who changed the scale, for when it seems to change by itself
+audit() { # requested monitor current new
+  local gp
+  mkdir -p "$state" || return 0
+  gp=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d ' ')
+  args() { [[ -r /proc/$1/cmdline ]] && tr '\0\t\n' '   ' <"/proc/$1/cmdline" | sed -E 's/[[:space:]]+/ /g; s/[[:space:]]+$//'; }
+  printf 'at=%s\trequested=%s\tcurrent=%s\tnew=%s\tmonitor=%s\tpid=%s\tppid=%s\tparent=%s\tgppid=%s\tgrandparent=%s\n' \
+    "$(date --iso-8601=seconds)" "$1" "$3" "$4" "$2" "$$" "$PPID" "$(args "$PPID")" "$gp" "$(args "$gp")" >>"$state/monitor-scaling.log"
+}
+
+set_scale() { # scale requested
+  local all mon name cur w h hz new gdk
+  all=$(hyprctl monitors -j)
+  mon=$(jq -e -c '.[] | select(.focused == true)' <<<"$all")
+  name=$(jq -r '.name' <<<"$mon") cur=$(jq -r '.scale' <<<"$mon")
+  w=$(jq -r '.width' <<<"$mon") h=$(jq -r '.height' <<<"$mon") hz=$(jq -r '.refreshRate' <<<"$mon")
+  # the name goes into the Lua eval'd below: only a plain connector name may pass
+  [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Refusing unsafe monitor name" >&2; exit 1; }
+  new=$(awk -v s="$1" -v W="$w" -v H="$h" "$CLEAN"' BEGIN { printf "%g\n", clean(s) }')
+  # GDK_SCALE is one session-wide integer: it follows the lowest monitor scale
+  gdk=$(jq -r --arg name "$name" --argjson scale "$new" '
+    [.[] | select(.disabled != true) | if .name == $name then $scale else .scale end]
+    | min | . + 0.5 | floor | if . < 1 then 1 else . end' <<<"$all")
+  hyprctl eval "hl.monitor({ output = \"$name\", mode = \"${w}x${h}@${hz}\", position = \"auto\", scale = $new })" >/dev/null
+  audit "$2" "$name" "$cur" "$new"
+  persist "$HOME/.config/hypr/monitors.lua" "$name" "$new" "$gdk"
+}
+
+# Keep the scale as this monitor's own rule in monitors.lua (survives reboots, other
+# monitors keep theirs): update the rule's scale in place, or add one after the catch-all
+# rule. Only one-line rules with a plain scale are edited; anything else is left alone.
+persist() { # file output scale gdk
+  local target tmp
+  [[ -f $1 ]] || return 0
+  # Hyprland reloads on every write: build beside it, rename into place (through symlinks)
+  target=$(readlink -f "$1")
+  tmp=$(mktemp "$target.XXXXXX") || return 0
+  if ! awk -v output="$2" -v scale="$3" '
+    function rule(name) { return "hl.monitor({ output = \"" name "\"," }
+    function whole_line() { return $0 ~ /\}\)[[:space:]]*(--.*)?$/ }
+    function names_output(    code, value) {
+      code = $0; sub(/--.*/, "", code)
+      if (!match(code, /output[[:space:]]*=[[:space:]]*"[^"]*"/)) return 0
+      value = substr(code, RSTART, RLENGTH); sub(/^[^"]*"/, "", value); sub(/"$/, "", value)
+      return value == output
+    }
+    names_output() {
+      if (updated || index($0, rule(output)) != 1 || !whole_line() ||
+        !match($0, /[{, ]scale = ("[^"]*"|[A-Za-z0-9_.]+) *[,}]/)) { skip = 1; exit }
+      tail = substr($0, RSTART, RLENGTH)
+      sub(/^[{, ]scale = ("[^"]*"|[A-Za-z0-9_.]+)/, "", tail)
+      $0 = substr($0, 1, RSTART) "scale = " scale tail substr($0, RSTART + RLENGTH)
+      updated = 1
+    }
+    !catch_all && index($0, rule("")) == 1 { catch_all = NR; catch_all_whole = whole_line() }
+    { lines[NR] = $0 }
+    END {
+      if (skip || (!updated && !(catch_all && catch_all_whole))) exit 1
+      for (i = 1; i <= NR; i++) {
+        print lines[i]
+        if (!updated && i == catch_all)
+          print "hl.monitor({ output = \"" output "\", mode = \"preferred\", position = \"auto\", scale = " scale " })"
+      }
+    }' "$target" >"$tmp"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  sed -i -E -e "s|^local morpher_gdk_scale = .*|local morpher_gdk_scale = $4|" \
+    -e 's|^hl\.env\("GDK_SCALE", "[^"]*"\)|hl.env("GDK_SCALE", "'"$4"'")|' "$tmp"
+  chmod --reference="$target" "$tmp"
+  mv "$tmp" "$target"
+}
+
+case ${1:-} in
+  "") hyprctl monitors -j | jq -er '.[] | select(.focused == true) | .scale' | awk 'NR == 1 { printf "%g\n", $0 }' ;;
+  -h | --help) usage ;;
+  up | down)
+    mon=$(focused)
+    scale=$(jq -r '.scale' <<<"$mon" | head -1)
+    [[ -n $scale ]] && new=$(step "$([[ $1 == up ]] && echo next || echo previous)" "$scale" "$(jq -r '.width' <<<"$mon")" "$(jq -r '.height' <<<"$mon")")
+    set_scale "${new:-}" "$1" ;;
+  *)
+    if [[ $1 =~ ^[0-9]+([.][0-9]+)?$ ]] && awk -v s="$1" 'BEGIN { exit !(s >= 1 && s <= 4) }'; then
+      set_scale "$1" "$1"
+    else
+      usage >&2
+      exit 1
+    fi ;;
+esac

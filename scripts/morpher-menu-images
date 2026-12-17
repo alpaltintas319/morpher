@@ -1,0 +1,268 @@
+#!/bin/bash
+# morpher:summary=Open a generic image selector menu
+# morpher:args=[--selected <image>] [--print-name] [--show-labels] [--filterable] [--lazy-thumbnails] [--cache-only] [--print-rows] <image-dir>...
+#
+# The shell's image picker over the images and videos in the given folders. Prints the
+# picked file (or with --print-name its bare name), nothing when cancelled.
+#   --cache-only      only build thumbnails + rows (theme-bg-cache warms them)
+#   --print-rows      print the "file<TAB>thumbnail" rows instead of opening
+#   --lazy-thumbnails open at once: images without a thumbnail show the file itself
+#                     while a low-priority pool converts them in the background
+# Cache (~/.cache/morpher/image-selector): <hash>.jpg thumbnails keyed by path + size +
+# mtime (index.tsv), and per folder set <key>.rows with two signatures: a fast one
+# (every file's name/size/mtime, checked first) and a full one (folder mtimes + each
+# media file's size/mtime).
+
+selected= print_name=false labels=false filterable=false lazy=false cache_only=false print_rows=false
+dirs=()
+usage() { echo "Usage: morpher-menu-images [--selected <image>] [--print-name] [--show-labels] [--filterable] [--lazy-thumbnails] [--cache-only] [--print-rows] <image-dir>..."; }
+while (($#)); do
+  case $1 in
+    --selected) (($# > 1)) || { usage >&2; exit 1; }; selected=$2; shift ;;
+    --print-name) print_name=true ;;
+    --show-labels) labels=true ;;
+    --filterable) filterable=true ;;
+    --lazy-thumbnails) lazy=true ;;
+    --cache-only) cache_only=true ;;
+    --print-rows) print_rows=true ;;
+    --help | -h) usage; exit 0 ;;
+    *) dirs+=("$1") ;;
+  esac
+  shift
+done
+((${#dirs[@]})) || { usage >&2; exit 1; }
+# lazy only matters when someone is waiting for the picker
+[[ $cache_only == true ]] && lazy=false
+
+picked=$(mktemp) done_file=$(mktemp) pending=$(mktemp) pending_videos=$(mktemp)
+rm -f "$done_file"
+trap 'rm -f "$picked" "$done_file" "$pending" "$pending_videos"' EXIT
+
+# the row to highlight: the selected file itself when it lives in one of the folders,
+# else the file there that is the same inode
+real=$(readlink -f "$selected" 2>/dev/null)
+highlight=
+if [[ -n $real ]]; then
+  for d in "${dirs[@]}"; do
+    [[ -d $d ]] || continue
+    if [[ -f $selected && ${selected%/*} == "$d" ]]; then
+      highlight=$selected
+      break
+    fi
+    highlight=$(find -L "$d" -maxdepth 1 -type f -samefile "$real" -print -quit 2>/dev/null)
+    [[ -n $highlight ]] && break
+  done
+fi
+
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/morpher/image-selector
+index=$cache/index.tsv
+mkdir -p "$cache"
+key=$(IFS=$'\n'; printf '%s' "${dirs[*]}" | md5sum | cut -d' ' -f1)
+rows_file=$cache/$key.rows
+sig_file=$cache/$key.signature
+fast_file=$cache/$key.fast-signature
+sig="v4"$'\n' fast="v4"$'\n'
+rows= cacheable=true hit=false files=()
+
+for d in "${dirs[@]}"; do
+  [[ -d $d ]] && fast+="$d"$'\n'"$(find -L "$d" -maxdepth 1 -type f -printf '%f:%s:%T@\n' 2>/dev/null)"$'\n'
+done
+if [[ -f $rows_file && -f $fast_file ]] && cmp -s "$fast_file" <(printf '%s' "$fast"); then
+  rows=$(<"$rows_file")
+  hit=true
+else
+  for d in "${dirs[@]}"; do
+    [[ -d $d ]] || continue
+    sig+="$d:$(stat -Lc %Y "$d")"$'\n'
+    while IFS= read -r -d '' f; do
+      files+=("$f")
+      s=$(stat -Lc '%s:%Y' "$f") || continue
+      sig+="$f:$s"$'\n'
+    done < <(find -L "$d" -maxdepth 1 -type f \
+      \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \
+      -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \) \
+      -print0 2>/dev/null | sort -z)
+  done
+fi
+
+is_video() { [[ ${1,,} =~ \.(mp4|m4v|mov|webm|mkv|avi)$ ]]; }
+
+# one conversion, under a per-thumbnail lock; runs in xargs workers
+make_thumb() {
+  local src=$1 out=$2 fd tmp=$2.$$.jpg cmd rc
+  exec {fd}>"$out.lock" || return
+  flock -w 30 "$fd" || return
+  # partial files of a killed converter (only the lock holder writes them)
+  rm -f "$out".*.jpg
+  [[ -f $out ]] && return
+  if is_video "$src"; then
+    # a stuck video must not hold the picker shut
+    cmd=(timeout -k 5 10 ffmpegthumbnailer -i "$src" -o "$tmp" -s 1536 -q 8)
+  else
+    cmd=(env VIPS_CONCURRENCY=1 vipsthumbnail "$src" --size 1536x864 --smartcrop=centre --path "$tmp[Q=82,strip]")
+  fi
+  # the converter must not keep the lock if this shell dies
+  if "${cmd[@]}" {fd}>&-; then
+    mv -f "$tmp" "$out"
+  else
+    rc=$?
+    rm -f "$tmp" "$out"
+    # a rejected video is remembered (its key changes when the file does); a timeout
+    # may just mean a busy machine, so that one is retried
+    is_video "$src" && ((rc != 124 && rc != 137)) && : >"$out.failed"
+  fi
+}
+
+# -> the thumbnail path (queued when missing), the file itself for a lazy image, or
+# <thumb>.failed for a video that can't be converted
+thumb_for() {
+  local f=$1 s h t
+  s=$(stat -Lc '%s:%Y' "$f") || return
+  h=$(awk -F '\t' -v p="$f" -v s="$s" '$1 == p && $2 == s { print $3; exit }' "$index" 2>/dev/null)
+  if [[ -z $h ]]; then
+    h=$(printf '%s\t%s' "$f" "$s" | md5sum | cut -d' ' -f1)
+    printf '%s\t%s\t%s\n' "$f" "$s" "$h" >>"$index"
+  fi
+  t=$cache/$h.jpg
+  if [[ ! -f $t ]]; then
+    if is_video "$f" && [[ -f $t.failed ]]; then
+      printf '%s' "$t.failed"
+      return
+    fi
+    # a video can't stand in for itself, so videos always take the queue
+    if [[ $lazy == true ]] && ! is_video "$f"; then
+      printf '%s\0%s\0' "$f" "$t" >>"$pending"
+      printf '%s' "$f"
+      return
+    fi
+    is_video "$f" && printf '%s\0%s\0' "$f" "$t" >>"$pending_videos" || printf '%s\0%s\0' "$f" "$t" >>"$pending"
+  fi
+  printf '%s' "$t"
+}
+
+# vips runs single-threaded, so eager images may use every core; ffmpegthumbnailer
+# threads itself, so videos get a quarter. Lazy images go to a shared background queue
+# (2 workers, low priority) that one pool owner drains: a picker opened meanwhile adds
+# its jobs to the queue instead of starting a second pool.
+convert_pending() {
+  local jobs queue qfd wfd bfd
+  export -f make_thumb is_video
+  if [[ -s $pending ]]; then
+    if [[ $lazy == true ]]; then
+      jobs=$(($(nproc) / 2))
+      ((jobs > 0)) || jobs=1
+      ((jobs > 2)) && jobs=2
+      queue=$rows_file.thumbnails.pending
+      exec {qfd}>"$rows_file.thumbnails.queue.lock" || return
+      flock "$qfd" || return
+      cat "$pending" >>"$queue"
+      exec {qfd}>&-
+      (
+        exec {wfd}>"$rows_file.thumbnails.lock"
+        flock -n "$wfd" || exit 0
+        exec {qfd}>"$rows_file.thumbnails.queue.lock" || exit 1
+        while true; do
+          flock "$qfd" || exit 1
+          if [[ ! -s $queue ]]; then
+            # give up ownership while publishing is still locked, so a producer
+            # arriving after this check starts the next pool
+            exec {wfd}>&- {qfd}>&-
+            break
+          fi
+          # take the batch (unlink under the lock, drain the open fd)
+          exec {bfd}<"$queue" || exit 1
+          rm -f "$queue"
+          flock -u "$qfd"
+          nice -n 10 ionice -c 3 xargs -0 -n 2 -P "$jobs" bash -c 'make_thumb "$1" "$2"' _ <&"$bfd" {qfd}>&-
+          exec {bfd}<&-
+        done
+      ) >/dev/null 2>&1 &
+    else
+      xargs -a "$pending" -0 -n 2 -P "$(nproc)" bash -c 'make_thumb "$1" "$2"' _ >/dev/null 2>&1
+    fi
+  fi
+  if [[ -s $pending_videos ]]; then
+    jobs=$(($(nproc) / 4))
+    ((jobs > 0)) || jobs=1
+    xargs -a "$pending_videos" -0 -n 2 -P "$jobs" bash -c 'make_thumb "$1" "$2"' _ >/dev/null 2>&1
+  fi
+}
+
+if [[ $hit == false ]]; then
+  if [[ -f $rows_file && -f $sig_file ]] && cmp -s "$sig_file" <(printf '%s' "$sig"); then
+    # only the fast signature moved (e.g. a non-media file): rows still good
+    rows=$(<"$rows_file")
+    printf '%s' "$fast" >"$fast_file"
+  else
+    for f in "${files[@]}"; do
+      t=$(thumb_for "$f")
+      [[ -n $t ]] || continue
+      # failed video: no row, and no cache, so every open checks it again
+      [[ $t == *.failed ]] && { cacheable=false; continue; }
+      [[ $lazy == true && $t == "$f" ]] && cacheable=false
+      rows+=${rows:+$'\n'}$f$'\t'$t
+    done
+    convert_pending
+    # drop rows whose thumbnail didn't come out
+    if [[ -s $pending || -s $pending_videos ]]; then
+      kept=
+      while IFS=$'\t' read -r f t; do
+        [[ -e $t ]] || { cacheable=false; continue; }
+        kept+=${kept:+$'\n'}$f$'\t'$t
+      done <<<"$rows"
+      rows=$kept
+    fi
+    # publish under a lock via renames, rows first: a kill midway leaves signatures
+    # that are older (a miss) or match, never rows that don't
+    if exec {rfd}>"$rows_file.lock" && flock -w 30 "$rfd"; then
+      if [[ $cacheable == true ]]; then
+        rm -f "$cache/$key".*.tmp
+        printf '%s' "$rows" >"$rows_file.$$.tmp" && mv -f "$rows_file.$$.tmp" "$rows_file"
+        printf '%s' "$sig" >"$sig_file.$$.tmp" && mv -f "$sig_file.$$.tmp" "$sig_file"
+        printf '%s' "$fast" >"$fast_file.$$.tmp" && mv -f "$fast_file.$$.tmp" "$fast_file"
+      else
+        rm -f "$rows_file" "$sig_file" "$fast_file"
+      fi
+      exec {rfd}>&-
+    fi
+  fi
+fi
+
+[[ $cache_only == true ]] && exit 0
+# the shell keeps its own copy of the rows and refreshes it from this
+[[ $print_rows == true ]] && { printf '%s\n' "$rows"; exit 0; }
+
+# rows may hold tabs/newlines, so they travel base64 (the picker atob()s them)
+if ! result=$(morpher-shell image-selector open "" "$(printf '%s' "$rows" | base64 -w 0)" "$highlight" \
+  "$picked" "$done_file" "$labels" "$filterable") || [[ $result != ok ]]; then
+  echo "Image selector failed to accept request" >&2
+  exit 1
+fi
+
+# Never wait forever: every ~2 s ask the shell about this request. "shown" = the user is
+# browsing, no limit; "hidden"/"gone"/no answer 3 times in a row = the request was lost
+# (e.g. a shell restart): cancel it and leave with no pick.
+ticks=0 strikes=0
+while [[ ! -e $done_file ]]; do
+  sleep 0.01
+  ((++ticks % 200 == 0)) || continue
+  [[ -e $done_file ]] && break
+  state=$(timeout 3 morpher-shell image-selector state "$done_file" 2>/dev/null)
+  if [[ $state == shown ]]; then
+    strikes=0
+  elif ((++strikes >= 3)); then
+    [[ -e $done_file ]] && break
+    echo "Image selector request lost (state: ${state:-no answer}); giving up" >&2
+    timeout 3 morpher-shell -q image-selector cancel "$done_file" >/dev/null 2>&1
+    exit 1
+  fi
+done
+if [[ -s $picked ]]; then
+  if [[ $print_name == true ]]; then
+    p=$(<"$picked")
+    p=${p##*/}
+    printf '%s\n' "${p%.*}"
+  else
+    cat "$picked"
+  fi
+fi

@@ -1,0 +1,108 @@
+{
+  "_comment": "Baseline for morpher-notch-check-new-widgets. One entry per first-party morpher.* bar-widget id ever seen. status: 'handled' (cloned + restyled inline drill-in, or StatusRow-hosted native-as-is with nothing to restyle), 'reimplemented' (morpher.notch draws its own equivalent instead of hosting the native widget), 'excluded' (deliberately not applicable to a clock-only island), 'unhandled' (not yet wired in at all \u2014 flag if this ever transitions to enabled). Updated automatically by the script when a brand-new id appears; update 'status' by hand after actually wiring/restyling something.",
+  "core.active-window": {
+    "enabled": false,
+    "name": "Active window",
+    "status": "unhandled"
+  },
+  "core.agents": {
+    "enabled": false,
+    "name": "Agents",
+    "status": "handled"
+  },
+  "core.audio": {
+    "enabled": false,
+    "name": "Audio",
+    "status": "handled"
+  },
+  "core.bluetooth": {
+    "enabled": false,
+    "name": "Bluetooth",
+    "status": "handled"
+  },
+  "core.clock": {
+    "enabled": true,
+    "name": "Clock",
+    "status": "reimplemented"
+  },
+  "core.dropbox": {
+    "enabled": false,
+    "name": "Dropbox",
+    "status": "unhandled"
+  },
+  "core.elsewhen": {
+    "enabled": true,
+    "name": "Elsewhen",
+    "status": "unhandled"
+  },
+  "core.indicators": {
+    "enabled": true,
+    "name": "Indicators",
+    "status": "handled"
+  },
+  "core.keyboard-layout": {
+    "enabled": true,
+    "name": "Keyboard layout",
+    "status": "handled"
+  },
+  "core.media": {
+    "enabled": false,
+    "name": "Media",
+    "status": "reimplemented"
+  },
+  "core.menu": {
+    "enabled": false,
+    "name": "Morpher menu",
+    "status": "excluded"
+  },
+  "core.microphone": {
+    "enabled": false,
+    "name": "Microphone",
+    "status": "unhandled"
+  },
+  "core.monitor": {
+    "enabled": false,
+    "name": "Display",
+    "status": "handled"
+  },
+  "core.network": {
+    "enabled": false,
+    "name": "Network",
+    "status": "handled"
+  },
+  "core.power": {
+    "enabled": false,
+    "name": "Power",
+    "status": "handled"
+  },
+  "core.spacer": {
+    "enabled": true,
+    "name": "Spacer",
+    "status": "excluded"
+  },
+  "core.system-update": {
+    "enabled": true,
+    "name": "Morpher update",
+    "status": "handled"
+  },
+  "core.tailscale": {
+    "enabled": false,
+    "name": "Tailscale",
+    "status": "unhandled"
+  },
+  "core.tray": {
+    "enabled": true,
+    "name": "System tray",
+    "status": "reimplemented"
+  },
+  "core.weather": {
+    "enabled": false,
+    "name": "Weather",
+    "status": "handled"
+  },
+  "core.workspaces": {
+    "enabled": true,
+    "name": "Workspaces",
+    "status": "reimplemented"
+  }
+}

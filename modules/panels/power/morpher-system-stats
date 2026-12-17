@@ -1,0 +1,19 @@
+#!/bin/bash
+# morpher:summary=Print CPU and memory use for the shell
+# morpher:group=system
+# morpher:args=[--bar-widget]
+# --bar-widget: raw counters (cpu idle+total jiffies, memory %, load) the
+# widget turns into a live percentage itself.
+case ${1:-} in
+  --bar-widget)
+    awk 'NR == 1 { t = 0; for (i = 2; i <= NF; i++) t += $i; printf "cpu\t%s\t%s\n", $5, t }' /proc/stat
+    awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { if (t > 0) printf "memory\t%.2f\n", (t - a) / t * 100 }' /proc/meminfo
+    awk '{ print "load\t" $1 }' /proc/loadavg
+    exit ;;
+  "") ;;
+  *) echo "Usage: morpher-system-stats [--bar-widget]" >&2; exit 1 ;;
+esac
+# C locale: English labels and "." decimals; at full idle top prints "ni,100.0 id"
+cpu=$(LC_ALL=C top -bn1 | awk '/^%?Cpu/ { gsub(/,/, " "); for (i = 1; i <= NF; i++) if ($(i + 1) == "id") { printf "%.0f%%", 100 - $i; exit } }')
+awk -v cpu="$cpu" '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 }
+  END { printf "cpu\t%s\nmemory\t%.1fGB / %.0fGB\n", cpu, (t - a) / 1024 / 1024, t / 1024 / 1024 }' /proc/meminfo

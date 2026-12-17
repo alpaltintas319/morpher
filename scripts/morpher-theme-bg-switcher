@@ -1,0 +1,20 @@
+#!/bin/bash
+# morpher:summary=Open the Morpher background switcher
+# morpher:group=theme
+# morpher:name=bg-switcher
+# morpher:aliases=morpher background
+# The image picker over the theme's wallpapers, settings/wallpapers/<theme>/ (the
+# theme's own backgrounds/ only while that is empty): the folder
+# morpher-theme-bg-cache warms. The picker shows videos itself. Prints the pick for
+# morpher-theme-bg-set, nothing when cancelled.
+
+theme=$(cat "$HOME/.local/state/morpher/current/theme.name" 2>/dev/null)
+current=$HOME/.local/state/morpher/current
+dirs=("$(morpher-theme-wallpapers "$theme")")
+
+# highlight what is showing: the playing video, else the still
+selected=$(readlink -f "$current/background-video" 2>/dev/null)
+[[ -n $selected && -f $selected ]] || selected=$(readlink -f "$current/background" 2>/dev/null)
+pick=$(morpher-menu-images --selected "$selected" "${dirs[@]}")
+[[ -n $pick ]] || exit 0
+printf '%s\n' "$pick"

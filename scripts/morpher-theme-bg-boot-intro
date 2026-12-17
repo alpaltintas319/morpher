@@ -1,0 +1,106 @@
+#!/bin/bash
+# morpher:summary=Play the current background's matching theme intro
+# morpher:hidden=true
+# A still's intro is <its dir>/intros/<same name>.<video>, played by OWE. Modes:
+#   (none)                           once per session at login (BackgroundIntro.qml)
+#   --resolve-only [background]      print the intro path, if any
+#   --theme-switch bg theme-id [prepared]   play it for morpher-theme-set; exit 1 tells
+#                                    it nothing played (it then shows the still itself)
+# Skipped when intros are toggled off or Hyprland animations are off.
+
+set -euo pipefail
+state=$HOME/.local/state/morpher
+current=$state/current
+toggle=$state/toggles/background-intros-off
+
+intro_of() {
+  local bg e stem
+  bg=$(readlink -f "${1:-$current/background}" 2>/dev/null) || return 1
+  [[ -f $bg ]] || return 1
+  [[ ${bg,,} =~ \.(jpg|jpeg|png|bmp|webp)$ ]] || return 1
+  stem=${bg##*/}
+  stem=${stem%.*}
+  for e in mp4 m4v mov webm mkv avi; do
+    [[ -f ${bg%/*}/intros/$stem.$e ]] && { printf '%s\n' "${bg%/*}/intros/$stem.$e"; return 0; }
+  done
+  return 1
+}
+animations_off() { [[ $(morpher-compositor animations) == false ]]; }
+allowed() { [[ ! -f $toggle ]] && ! animations_off; }
+
+switch=false prepared=false want_bg= want_theme=
+case ${1:-} in
+  "") ;;
+  --resolve-only) intro_of "${2:-}" || true; exit 0 ;;
+  --theme-switch)
+    switch=true
+    want_bg=$(readlink -f "${2:-}" 2>/dev/null) || exit 1
+    want_theme=${3:-}
+    prepared=${4:-false}
+    [[ -n $want_theme ]] || exit 1
+    ;;
+  *) echo "Usage: morpher-theme-bg-boot-intro [--resolve-only [background]|--theme-switch background theme-id [prepared]]" >&2; exit 1 ;;
+esac
+# nothing played: an error only for a theme switch
+none() { [[ $switch == false ]] || exit 1; exit 0; }
+# the switch it was asked for is still the one on screen
+still_current() {
+  [[ $(readlink -f "$current/background") == "$want_bg" && $(stat -Lc '%d:%i' "$current/theme" 2>/dev/null) == "$want_theme" ]]
+}
+
+if [[ $switch == false ]]; then
+  # once per session: the session id is recorded atomically under a lock
+  marker=$state/background-intro.session-id
+  mkdir -p "$state"
+  exec 9>"$state/background-intro.lock"
+  flock 9
+  session=${MORPHER_SESSION_ID:-$(morpher-compositor session-id)}
+  [[ -n $session ]] || exit 0
+  [[ -f $marker && $(<"$marker") == "$session" ]] && exit 0
+  staged=$(mktemp "$state/.background-intro.session-id.XXXXXX")
+  trap 'rm -f "$staged"' EXIT
+  printf '%s\n' "$session" >"$staged"
+  mv -f "$staged" "$marker"
+  trap - EXIT
+  exec 9>&-
+elif ! still_current; then
+  exit 0
+fi
+
+allowed || none
+intro=$(intro_of || true)
+[[ -n $intro ]] || none
+
+if [[ $switch == true ]]; then
+  [[ $prepared == true ]] || owe refresh >/dev/null || exit 1
+  # the outgoing cover has to be on screen before playback hides the wallpaper
+  deadline=$((SECONDS + 3))
+  while true; do
+    case $(morpher-shell shell themeIntroCoverStatus "$want_theme" 2>/dev/null || true) in
+      loading) ((SECONDS < deadline)) || exit 1; sleep 0.01 ;;
+      error) exit 1 ;;
+      superseded) exit 0 ;;
+      *) break ;;
+    esac
+  done
+  still_current || exit 0
+else
+  # wait (max 5 s) for the OWE daemon at login
+  deadline=$((SECONDS + 5))
+  while ! timeout 1 owe status >/dev/null 2>&1; do
+    ((SECONDS >= deadline)) && exit 0
+    sleep 0.2
+  done
+  ((SECONDS < deadline)) || exit 0
+fi
+
+# a setting or the selection may have changed while OWE started
+if [[ ! -f $toggle && $intro == "$(intro_of || true)" ]] && ! animations_off; then
+  if [[ $switch == true && $prepared == true ]]; then
+    owe intro --start first-frame --refresh "$intro"
+  else
+    owe intro --start first-frame "$intro"
+  fi
+elif [[ $switch == true ]]; then
+  exit 1
+fi

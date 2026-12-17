@@ -1,0 +1,14 @@
+#!/bin/bash
+# morpher:summary=Lock the computer and turn off the display
+# morpher:group=system
+# morpher:name=lock
+# morpher:examples=morpher system lock
+
+morpher-shell lock lock >/dev/null
+# back to the first keyboard layout
+morpher-compositor switch-layout 0 all >/dev/null 2>&1
+# no screensaver over the lock; ttfx stops asynchronously, so its terminal waits for it
+pkill -x ttfx 2>/dev/null
+timeout 1s pidwait -x ttfx 2>/dev/null
+pkill -f '[o]rg.morpher.screensaver' 2>/dev/null
+exit 0

@@ -1,0 +1,488 @@
+#!/usr/bin/python3
+# morpher:summary=Print the Claude Code usage record as JSON
+# morpher:args=[--force] [--limits-only]
+# morpher:hidden=true
+"""Claude Code usage for the agents panel: stats from the transcripts in
+~/.claude/projects, plan + rate limits from Anthropic's OAuth usage endpoint."""
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.environ["MORPHER_PATH"], "modules", "panels", "agents"))
+from usage import CACHE, HttpError, LimitsCache, Stats, day_of, emit, get_json, iso_reset, moment_of, number, obj, read_json, record, tokens, warn, write_json  # noqa: E402
+
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+AUTH_HELP = "Run `claude auth login` to restore authoritative usage."
+LOCAL_STILL = "Local Claude Code stats are still shown."
+# a rate-limited re-check of numbers this recent (s) still counts as current
+CURRENT_ENOUGH = 900
+# bump when the per-file entries change shape
+FILES_VERSION = 1
+
+# user lines nobody typed, and the output of a built-in local command
+MACHINE_TEXT = ("<task-notification>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "[Request interrupted")
+LOCAL_OUTPUT = ("<local-command-stdout>", "<local-command-stderr>")
+MACHINE_SOURCES = ("system", "task-notification", "peer")
+STAMP = re.compile(rb'"timestamp":\s*"([^"\\]{1,64})"')
+
+
+def claude_dir():
+  return Path(os.path.expandvars(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))).resolve()
+
+
+def ours(model):
+  """Replies Anthropic served: Claude models; None = a prompt no reply answered yet."""
+  if model is None:
+    return True
+  name = str(model).lower()
+  tag = name.rpartition(":")[2] if ":" in name else ""
+  return "claude" in name and tag != "cloud" and not tag.endswith("-cloud")
+
+
+# ---- one transcript ----
+
+def user_text(line):
+  content = obj(line.get("message")).get("content")
+  if isinstance(content, str):
+    return content
+  if isinstance(content, list):
+    blocks = [b for b in content if isinstance(b, dict)]
+    if not blocks or any(b.get("type") == "tool_result" for b in blocks):
+      return None
+    return next((str(b.get("text") or "") for b in blocks if b.get("type") == "text"), "")
+  return None
+
+
+def typed_prompt(line):
+  """A prompt a person sent (main thread), including one queued while a turn ran."""
+  if line.get("isMeta") or line.get("isSidechain") or line.get("isCompactSummary"):
+    return False
+  if line.get("type") == "attachment":
+    queued = line.get("attachment")
+    if not isinstance(queued, dict) or queued.get("type") != "queued_command" or queued.get("commandMode") != "prompt" or queued.get("isMeta"):
+      return False
+    return obj(queued.get("origin")).get("kind") not in MACHINE_SOURCES
+  if line.get("type") != "user" or line.get("promptSource") in MACHINE_SOURCES:
+    return False
+  text = user_text(line)
+  return text is not None and not text.lstrip().startswith(MACHINE_TEXT)
+
+
+def local_command_parent(line):
+  """uuid of the /command a local-output line answers (that command was no prompt)."""
+  kind = line.get("type")
+  if kind == "system":
+    text = line.get("content") if isinstance(line.get("content"), str) else None
+  elif kind == "user":
+    text = user_text(line)
+  else:
+    return None
+  parent = line.get("parentUuid")
+  return parent if text is not None and isinstance(parent, str) and text.lstrip().startswith(LOCAL_OUTPUT) else None
+
+
+def line_day(line, message):
+  """(trusted, day): no time at all = today (None); an untrusted time counts nowhere."""
+  stamp = line.get("timestamp")
+  if stamp is None:
+    stamp = message.get("timestamp")
+  if stamp is None:
+    return True, None
+  day = day_of(stamp)
+  return day is not None, day
+
+
+def cost_state(line):
+  """(lineage, {model: [in, out, read, write]}) of a cost-state line."""
+  usage, start = line.get("modelUsage"), line.get("startTime")
+  if not isinstance(usage, dict) or start is None or isinstance(start, (bool, dict, list)) or str(start) == "":
+    return None
+  models = {}
+  for name, counts in usage.items():
+    if isinstance(counts, dict):
+      held = models.setdefault(re.sub(r"\[1m\]$", "", str(name), flags=re.I), [0, 0, 0, 0])
+      for i, keys in enumerate((("inputTokens", "input_tokens"), ("outputTokens", "output_tokens"),
+                                ("cacheReadInputTokens", "cache_read_input_tokens"),
+                                ("cacheCreationInputTokens", "cache_creation_input_tokens"))):
+        held[i] += tokens(counts, *keys)
+  return str(start), models
+
+
+def read_transcript(path):
+  """records [key, model, day, in, out, read, write, session, messageId, sidechain, moment],
+  prompts [key, day, session, model-that-answered], costs [lineage, session, day, moment, models]."""
+  records, prompts, costs = [], [], []
+  positions, prompted, unanswered = {}, set(), []
+  last_stamped, stamp, number_ = None, None, 0
+  with path.open("rb") as handle:
+    for raw in handle:
+      if not raw.endswith(b"\n"):
+        break  # still being written
+      number_ += 1
+      at = raw.rfind(b'"timestamp":')
+      if at >= 0:
+        last_stamped = (raw, at)
+      if b'"usage":' not in raw and b'"user"' not in raw and b'"queued_command"' not in raw and b"<local-command-std" not in raw and b'"cost-state"' not in raw:
+        continue
+      try:
+        line = json.loads(raw.decode("utf-8", errors="replace"))
+      except ValueError:
+        continue
+      if not isinstance(line, dict):
+        continue
+      message = obj(line.get("message"))
+
+      if line.get("type") == "cost-state":
+        # written with the line before it, so it takes that line's time
+        found = STAMP.match(last_stamped[0], last_stamped[1]) if last_stamped else None
+        stamp = found.group(1).decode("utf-8", errors="replace") if found else stamp
+        last_stamped = None
+        cost = cost_state(line)
+        day = day_of(stamp) if stamp is not None else None
+        if cost and (stamp is None or day is not None):
+          costs.append([cost[0], str(line.get("sessionId") or path), day, moment_of(stamp), cost[1]])
+        continue
+
+      parent = local_command_parent(line)
+      if parent is not None:
+        held = next((p for p in prompts if p[0] == parent), None)
+        if held is not None:
+          prompts.remove(held)
+          if held in unanswered:
+            unanswered.remove(held)
+        continue
+
+      if line.get("type") in ("user", "attachment"):
+        if typed_prompt(line):
+          trusted, day = line_day(line, message)
+          key = str(line.get("uuid") or f"{path}:{number_}")
+          if trusted and key not in prompted:
+            prompted.add(key)
+            prompts.append([key, day, str(line.get("sessionId") or path), None])
+            unanswered.append(prompts[-1])
+        continue
+
+      if line.get("type") != "assistant" and message.get("role") != "assistant":
+        continue
+      usage = message.get("usage") or line.get("usage")
+      if not isinstance(usage, dict):
+        continue
+      # one response = message id + request id, across every transcript a copy lands in
+      message_id = str(message.get("id") or line.get("messageId") or "")
+      request_id = str(line.get("requestId") or "")
+      key = (f"{message_id}:{request_id}" if request_id else message_id) if message_id else f"{path}:{line.get('uuid') or request_id or number_}"
+      trusted, day = line_day(line, message)
+      if not trusted:
+        continue
+      when = line["timestamp"] if line.get("timestamp") is not None else message.get("timestamp")
+      moment = moment_of(when) if day is not None else None
+      session = str(line.get("sessionId") or path)
+      sidechain = line.get("isSidechain") is True
+      # an advisor the model consulted is billed apart, under its own model
+      served = [(key, message_id, str(message.get("model") or line.get("model") or "claude"), usage)]
+      iterations = usage.get("iterations")
+      for i, it in enumerate(iterations if isinstance(iterations, list) else []):
+        if isinstance(it, dict) and it.get("type") == "advisor_message" and it.get("model"):
+          served.append((f"{key}:advisor:{i}", f"{message_id}:advisor:{i}" if message_id else "", str(it["model"]), it))
+      for rkey, rid, model, counts in served:
+        inp = tokens(counts, "input_tokens", "inputTokens")
+        out = tokens(counts, "output_tokens", "outputTokens")
+        read = tokens(counts, "cache_read_input_tokens", "cacheReadInputTokens")
+        write = tokens(counts, "cache_creation_input_tokens", "cacheCreationInputTokens")
+        if inp + out + read + write <= 0:
+          continue
+        # the first main-thread reply says who answered the prompts before it
+        if rkey == key and not sidechain:
+          for p in unanswered:
+            p[3] = model
+          unanswered.clear()
+        # streamed replies repeat a message: keep the line with the most output (last wins a tie)
+        held = positions.get(rkey)
+        if held is not None and out < records[held][4]:
+          continue
+        row = [rkey, model, day, inp, out, read, write, session, rid, sidechain, moment]
+        if held is None:
+          positions[rkey] = len(records)
+          records.append(row)
+        else:
+          records[held] = row
+  return {"records": records, "prompts": prompts, "costs": costs}
+
+
+# ---- all transcripts ----
+
+def read_all(projects):
+  """Each transcript's entry, re-read only when its size/mtime changed."""
+  cache_file = CACHE / "claude-files.json"
+  kept = read_json(cache_file)
+  kept = kept.get("files", {}) if kept.get("version") == FILES_VERSION else {}
+  files, order = {}, []
+  for path in (projects.rglob("*.jsonl") if projects.is_dir() else []):
+    key = str(path)
+    try:
+      info = path.stat()
+      stamp = [info.st_size, info.st_mtime_ns, info.st_ino]
+      entry = kept.get(key)
+      if not entry or entry.get("stamp") != stamp:
+        entry = dict(read_transcript(path), stamp=stamp)
+      files[key] = entry
+    except OSError as exc:
+      warn(f"skipping unreadable transcript {path} ({exc})")
+      if key in kept:
+        files[key] = kept[key]
+    if key in files:
+      order.append(key)
+  if files != kept:
+    try:
+      write_json(cache_file, {"version": FILES_VERSION, "files": files})
+    except OSError as exc:
+      warn(f"could not write {cache_file} ({exc})")
+  return files, order
+
+
+def unrecorded(files, order, replies, earliest):
+  """What cost-state lines say was used beyond the replies (compaction, titles, side
+  queries), as (day, session, model, [in, out, read, write]); each lineage counted once."""
+  lineages = {}
+  for key in order:
+    for cost in files[key]["costs"]:
+      lineages.setdefault(cost[0], []).append(cost)
+  by_session = {}
+  for r in replies:
+    by_session.setdefault(r[7], []).append((earliest.get(r[0], -math.inf), r[1], r[3:7]))
+  out = {}
+  for events in lineages.values():
+    sessions = {e[1] for e in events}
+    timeline = sorted((x for s in sessions for x in by_session.get(s, ())), key=lambda x: x[0])
+    events.sort(key=lambda e: math.inf if e[3] is None else e[3])
+    replied, replied_total, counted, pos = {}, [0, 0, 0, 0], {}, 0
+    for _, session, day, moment, models in events:
+      until = math.inf if moment is None else moment
+      while pos < len(timeline) and timeline[pos][0] <= until:
+        _, model, counts = timeline[pos]
+        held = replied.setdefault(model, [0, 0, 0, 0])
+        for k in range(4):
+          held[k] += counts[k]
+          replied_total[k] += counts[k]
+        pos += 1
+      beyond = {m: [max(0, t[k] - replied.get(m, (0, 0, 0, 0))[k]) for k in range(4)] for m, t in models.items()}
+      for k in range(4):
+        room = max(0, sum(t[k] for t in models.values()) - replied_total[k])
+        claimed = sum(x[k] for x in beyond.values())
+        if claimed > room:
+          for x in beyond.values():
+            x[k] = x[k] * room // claimed
+      for model, extra in beyond.items():
+        done = counted.setdefault(model, [0, 0, 0, 0])
+        new = [max(0, extra[k] - done[k]) for k in range(4)]
+        if any(new):
+          counted[model] = [max(done[k], extra[k]) for k in range(4)]
+          held = out.setdefault((day, session, model), [0, 0, 0, 0])
+          for k in range(4):
+            held[k] += new[k]
+  return [(day, session, model, counts) for (day, session, model), counts in out.items()]
+
+
+def local_stats(projects):
+  files, order = read_all(projects)
+  stats = Stats()
+  today = stats.today
+  # a reply copied into several transcripts counts once (most output wins, last visited on a
+  # tie); every transcript holding it still marks its session in use that day
+  seen, earliest, active = {}, {}, set()
+  for key in order:
+    for r in files[key]["records"]:
+      if ours(r[1]):
+        active.add((r[2], r[7], r[1]))
+      if r[10] is not None and r[10] < earliest.get(r[0], math.inf):
+        earliest[r[0]] = r[10]
+      held = seen.get(r[0])
+      if held is None or r[4] >= held[4]:
+        seen[r[0]] = r
+  # a sidechain (/btw) replays its parent's messages whole; the parent's copy counts
+  parents = {(r[8], r[7], *r[3:7]) for r in seen.values() if r[8] and not r[9]}
+  replies = []
+  for r in seen.values():
+    if r[9] and (r[8], r[7], *r[3:7]) in parents:
+      continue
+    replies.append(r)
+    if ours(r[1]):
+      stats.add(r[2] or today, r[7], r[1], *r[3:7])
+  for day, session, model, counts in unrecorded(files, order, replies, earliest):
+    if ours(model):
+      stats.add(day or today, session, model, *counts)
+  # a prompt is what a person typed, once across transcripts
+  typed = {}
+  for key in order:
+    for p in files[key]["prompts"]:
+      if ours(p[3]):
+        active.add((p[1], p[2], p[3] or ""))
+      typed.setdefault(p[0], p)
+  for _, day, session, model in typed.values():
+    if ours(model):
+      stats.add_prompts(day or today, session)
+  for day, session, _ in active:
+    stats.add_prompts(day or today, session, 0)
+  return stats.snapshot()
+
+
+# ---- plan + limits ----
+
+def profile_path(home):
+  legacy = home / ".config.json"
+  if legacy.exists():
+    return legacy
+  return Path.home() / ".claude.json" if home == Path("~/.claude").expanduser().resolve() and not os.environ.get("CLAUDE_CONFIG_DIR") else home / ".claude.json"
+
+
+def login(home):
+  """(access token, expiresAt ms, refresh expiresAt ms, plan label). The token only ever
+  goes into the Authorization header of the usage probe."""
+  creds = read_json(home / ".credentials.json").get("claudeAiOauth")
+  if not isinstance(creds, dict):
+    return "", 0, 0, ""
+  account = obj(read_json(profile_path(home)).get("oauthAccount"))
+  # the profile is refreshed against the account; the credentials keep the tier they were minted with
+  tier = str(account.get("userRateLimitTier") or account.get("organizationRateLimitTier") or "")
+  if not re.search(r"max_(\d+x)", tier, re.I):
+    tier = str(creds.get("rateLimitTier") or "")
+  sub = str(creds.get("subscriptionType") or "")
+  plan = sub[:1].upper() + sub[1:]
+  multiplier = re.search(r"max_(\d+x)", tier, re.I) if tier else None
+  if multiplier:
+    plan = (plan or "Max") + " " + multiplier.group(1)
+  return str(creds.get("accessToken") or ""), number(creds.get("expiresAt")), number(creds.get("refreshTokenExpiresAt")), plan
+
+
+def percent(value):
+  """Anthropic sends percentages (0.6 = 0.6%); -1 = not a number."""
+  try:
+    n = float(str(value).strip().replace("%", ""))
+  except (TypeError, ValueError):
+    return -1.0
+  return min(1.0, n / 100.0) if n >= 0 else -1.0
+
+
+def window_of(kind):
+  text = kind.lower()
+  if "month" in text:
+    return "Monthly"
+  if "week" in text or "day" in text:
+    return "Weekly"
+  if "hour" in text or "session" in text:
+    return "Session"
+  return ""
+
+
+def probe(token):
+  try:
+    payload = get_json(USAGE_URL, {"Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20", "Accept": "application/json"})
+  except HttpError as e:
+    if e.status == 429:
+      after = e.headers.get("retry-after", "") if e.headers else ""
+      return {"ok": False, "rateLimited": True,
+              "helpText": "Anthropic's usage endpoint is rate limiting checks right now" + (f" (retry after {after}s)" if after else "") + ". " + LOCAL_STILL}
+    if e.status in (401, 403):
+      return {"ok": False, "refused": True, "helpText": "Anthropic refused Claude Code's sign-in. Start Claude Code, or run `claude auth login`, to sign in again."}
+    if e.status:
+      return {"ok": False, "helpText": f"Anthropic's usage endpoint returned status {e.status}. {LOCAL_STILL}"}
+    if e.transport:
+      return {"ok": False, "transport": True, "helpText": f"Couldn't reach Anthropic's usage endpoint. Retrying shortly. {LOCAL_STILL}"}
+    return {"ok": False, "helpText": f"Anthropic's usage endpoint returned an invalid answer. {LOCAL_STILL}"}
+  payload = obj(payload)
+  limits = []
+  for key, label in (("five_hour", "Session (5-hour)"), ("seven_day", "Weekly (7-day)")):
+    b = payload.get(key)
+    if isinstance(b, dict) and percent(b.get("utilization")) >= 0:
+      limits.append({"label": label, "percent": percent(b.get("utilization")), "resetsAt": iso_reset(b.get("resets_at"))})
+  # model-scoped allowances only show up in the `limits` list
+  seen = set()
+  for e in payload.get("limits") if isinstance(payload.get("limits"), list) else []:
+    model = obj(obj(e).get("scope")).get("model")
+    if not isinstance(model, dict):
+      continue
+    name = str(model.get("display_name") or model.get("id") or "").strip()
+    kind = str(e.get("kind") or "").strip()
+    used = percent(e.get("percent"))
+    if name == "" or (name, kind) in seen or used < 0:
+      continue
+    seen.add((name, kind))
+    title = (name + " " + window_of(kind)) if window_of(kind) else name
+    limits.append({"label": title, "title": title, "percent": used, "resetsAt": iso_reset(e.get("resets_at"))})
+  if not limits:
+    return {"ok": False, "helpText": f"Anthropic's usage endpoint returned no limits. {LOCAL_STILL}"}
+  return {"ok": True, "limits": limits}
+
+
+def collect_limits(token, expires_ms, refresh_expires_ms, force, cache):
+  kept, kept_at = cache.limits, (cache.fetched_at if cache.limits else 0)
+  result = {"limits": kept, "usageStatusText": "", "authHelpText": AUTH_HELP, "live": False, "fetchedAtMs": kept_at}
+  shown = " — showing the last known limits." if kept else "."
+  if token == "":
+    result["usageStatusText"] = "Waiting for auth"
+    return result
+  if 0 < expires_ms <= time.time() * 1000:
+    # an access token lapses every few hours; the CLI renews it the next time it runs
+    if refresh_expires_ms > time.time() * 1000:
+      result.update(usageStatusText="Limits paused",
+                    authHelpText=f"Claude Code's access token has lapsed{shown} Start Claude Code to refresh it; signing in again is not needed.")
+    else:
+      result.update(usageStatusText="Sign-in expired",
+                    authHelpText=f"Claude Code's saved sign-in expired{shown} Start Claude Code, or run `claude auth login`, to refresh it.")
+    return result
+  if cache.fresh(force):
+    result.update(live=True, authHelpText="")
+    return result
+  answer = probe(token)
+  if answer["ok"]:
+    result.update(limits=answer["limits"], live=True, authHelpText="", fetchedAtMs=cache.save(answer["limits"]))
+    return result
+  if answer.get("transport"):
+    result["retryAdvised"] = True  # often right after login, before the network is up
+  result["authHelpText"] = answer["helpText"]
+  if kept:
+    result["live"] = bool(answer.get("rateLimited")) and cache.younger_than(CURRENT_ENOUGH)
+  else:
+    result["usageStatusText"] = "Claude limits unavailable"
+  if answer.get("refused"):
+    result["usageStatusText"] = "Sign-in expired"
+  return result
+
+
+def main():
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--force", action="store_true", help="re-probe limits now")
+  parser.add_argument("--limits-only", action="store_true", help="accepted for the update command; the scan is cached per file anyway")
+  args = parser.parse_args()
+
+  home = claude_dir()
+  stats = local_stats(home / "projects")
+  token, expires_ms, refresh_ms, plan = login(home)
+  identity = re.sub(r"[^A-Za-z0-9_-]", "", str(obj(read_json(profile_path(home)).get("oauthAccount")).get("accountUuid") or ""))
+  cache = LimitsCache(CACHE / (f"claude-limits-{identity}.json" if identity else "claude-limits.json"))
+  limits = collect_limits(token, expires_ms, refresh_ms, args.force, cache)
+  stale, fetched = not limits["live"] and bool(limits["limits"]), limits["fetchedAtMs"]
+  in_use = home.exists() or profile_path(home).exists() or stats["totalPrompts"] > 0 or bool(stats["modelUsage"]) or bool(limits["limits"])
+  if not in_use:
+    limits = {"limits": [], "usageStatusText": "", "authHelpText": ""}
+    stale, fetched = False, 0
+
+  rec = record("claude", "Claude Code",
+               ready=stats["totalPrompts"] > 0 or bool(stats["modelUsage"]) or bool(limits["limits"]),
+               hasLocalStats=True, tierLabel=plan, usageStatusText=limits["usageStatusText"],
+               authHelpText=limits["authHelpText"], limits=limits["limits"], limitsStale=stale, limitsFetchedAt=fetched)
+  if limits.get("retryAdvised"):
+    rec["retryAdvised"] = True
+  rec.update(stats)
+  emit(rec, sort_keys=True)
+
+
+if __name__ == "__main__":
+  main()

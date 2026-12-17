@@ -1,0 +1,13 @@
+#!/bin/bash
+# morpher:summary=Read the text in a screen region (OCR) and copy it
+# freeze the screen while choosing, so menus and video hold still
+morpher-compositor freeze &>/dev/null &
+freezer=$!
+trap 'kill $freezer 2>/dev/null' EXIT
+sleep .1
+region=$(slurp 2>/dev/null)
+[[ -n $region ]] || exit 0
+text=$(grim -g "$region" - | tesseract stdin stdout --oem 1 --psm 6 -l eng --dpi 300 -c preserve_interword_spaces=1 2>/dev/null) || exit 1
+[[ -n $text ]] || exit 1
+printf '%s' "$text" | wl-copy
+morpher-notification-send -g 󰴑 "Copied text from selection to clipboard"

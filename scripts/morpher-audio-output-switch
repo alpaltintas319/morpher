@@ -1,0 +1,20 @@
+#!/bin/bash
+# morpher:summary=Switch to the next audio output and show it on the OSD
+# outputs with ports where every port is unplugged are skipped
+sinks=$(LC_ALL=C timeout 2 pactl -f json list sinks | jq '[.[]
+  | select((.ports | length == 0) or any(.ports[]; .availability != "not available"))]')
+count=$(jq length <<<"$sinks")
+(( count )) || { morpher-osd -m "No audio devices found"; exit 1; }
+current=$(timeout 2 pactl get-default-sink)
+i=$(jq --arg name "$current" 'map(.name) | index($name) // -1' <<<"$sinks")
+next=$(jq -c ".[$(( (i + 1) % count ))]" <<<"$sinks")
+name=$(jq -r .name <<<"$next")
+volume=$(LC_ALL=C timeout 2 pactl get-sink-volume "$name" 2>/dev/null | awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { print $i + 0; exit } }')
+[[ -n $volume ]] || volume=$(jq -r '.volume | to_entries[0].value.value_percent | rtrimstr("%")' <<<"$next")
+if [[ $(LC_ALL=C timeout 2 pactl get-sink-mute "$name" 2>/dev/null) == *yes ]] || (( volume == 0 )); then icon=muted
+elif (( volume <= 33 )); then icon=low
+elif (( volume <= 66 )); then icon=medium
+else icon=high
+fi
+[[ $name == "$current" ]] || morpher-audio-output-set-default "$(jq -r .index <<<"$next")" "$name"
+morpher-osd -i "volume-$icon" -m "$(jq -r '.description // .properties."device.description" // .name' <<<"$next")"

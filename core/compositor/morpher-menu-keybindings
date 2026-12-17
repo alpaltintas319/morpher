@@ -1,0 +1,392 @@
+#!/bin/bash
+# morpher:summary=Display Hyprland keybindings defined in your configuration using an interactive search menu.
+#
+# Rows come from `hyprctl binds`, then:
+#  - Lua binds show up there as dispatcher __lua / HL.Dispatcher(..) / function: (and code:
+#    binds without their key), so
+#    the config itself is run once in a stubbed Lua (hl.bind just records) to recover
+#    each bind's key and what it runs
+#  - keycodes/mouse buttons get names (from the active XKB layout), modifiers get text
+#  - "Close window"/"Calculator" alternative chords share one row when they run the same
+#  - rows are ordered by a fixed priority list
+# Records ("<row>\t<dispatcher>\t<arg>") are cached per hyprctl binds + keymap.
+# Picking a row runs that bind.
+
+# the leading layout + variant (Hyprland resolves binds against them); only XKB-ish
+# names pass, since they reach a command line
+keyboard() {
+  local o v
+  for o in kb_layout kb_variant; do
+    v=$(hyprctl -j getoption "input:$o" 2>/dev/null | jq -r '.str // empty' 2>/dev/null)
+    v=${v%%,*}
+    [[ $v =~ ^[A-Za-z0-9_-]*$ ]] || v=
+    printf '%s\n' "$v"
+  done
+}
+
+# code:N -> the symbol the layout prints on that key (xkbcli), mouse:N -> button name
+name_keys() {
+  local layout variant
+  { read -r layout; read -r variant; } < <(keyboard)
+  awk -v layout="$layout" -v variant="$variant" '
+    BEGIN {
+      n = split("10=1 11=2 12=3 13=4 14=5 15=6 16=7 17=8 18=9 19=0 20=MINUS 21=EQUAL 59=COMMA 60=PERIOD 61=SLASH", fb, " ")
+      for (i = 1; i <= n; i++) { s = index(fb[i], "="); sym[substr(fb[i], 1, s - 1)] = substr(fb[i], s + 1) }
+      # </dev/null: xkbcli must not eat the records on stdin
+      cmd = "xkbcli compile-keymap"
+      if (layout != "") cmd = cmd " --layout " layout
+      if (layout != "" && variant != "") cmd = cmd " --variant " variant
+      cmd = cmd " </dev/null"
+      while ((cmd | getline line) > 0) {
+        if (line ~ /xkb_keycodes/) { part = "codes"; continue }
+        if (line ~ /xkb_symbols/) { part = "syms"; continue }
+        if (part == "codes" && match(line, /<([A-Za-z0-9_]+)>\s*=\s*([0-9]+)\s*;/, m)) code[m[1]] = m[2]
+        if (part == "syms" && match(line, /key\s*<([A-Za-z0-9_]+)>\s*\{\s*\[\s*([^, \]]+)/, m)) keysym[m[1]] = m[2]
+      }
+      close(cmd)
+      for (k in code) if (code[k] != "" && keysym[k] != "" && keysym[k] != "NoSymbol") sym[code[k]] = toupper(keysym[k])
+      for (c in sym) { if (sym[c] == "GRAVE") sym[c] = "~"; if (sym[c] == "ASCIICIRCUM") sym[c] = "^" }
+      mouse["272"] = "LEFT MOUSE BUTTON"; mouse["273"] = "RIGHT MOUSE BUTTON"; mouse["274"] = "MIDDLE MOUSE BUTTON"
+    }
+    {
+      if (match($0, /code:([0-9]+)/, m)) { s = sym[m[1]]; if (s == "") s = "code:" m[1]; sub("code:" m[1], s) }
+      else if (match($0, /mouse:([0-9]+)/, m)) { s = mouse[m[1]]; if (s == "") s = "mouse:" m[1]; sub("mouse:" m[1], s) }
+      print
+    }'
+}
+
+# Lua bind scan: "<modmask>\t<description>\t<key>\t<kind>\t<arg>" per described bind
+declare -A LUA_KEY LUA_KIND LUA_ARG
+scan_lua() {
+  local mask desc key kind arg
+  morpher-cmd-present lua || return 0
+  while IFS=$'\t' read -r mask desc key kind arg; do
+    [[ -z $mask || -z $desc || -z $key ]] && continue
+    LUA_KEY["$mask,$desc"]=$key
+    LUA_KIND["$mask,$desc,$key"]=$kind
+    LUA_ARG["$mask,$desc,$key"]=$arg
+  done < <(
+    # time-boxed, and -E keeps LUA_INIT/LUA_PATH out: this runs the user's config
+    timeout 10 lua -E - <<'LUA'
+local MODS = { SHIFT = 1, CTRL = 4, CONTROL = 4, ALT = 8, SUPER = 64 }
+
+local function split_keys(keys)
+  local mask, key = 0, ""
+  for part in string.gmatch(tostring(keys or ""), "[^+]+") do
+    local v = part:gsub("^%s+", ""):gsub("%s+$", "")
+    if MODS[string.upper(v)] then mask = mask + MODS[string.upper(v)] else key = v end
+  end
+  return mask, key
+end
+
+-- a value written back as Lua source (tables: array part, then sorted keys)
+local function literal(v)
+  local t = type(v)
+  if t == "string" then return string.format("%q", v) end
+  if t == "number" or t == "boolean" then return tostring(v) end
+  if t ~= "table" then return "nil" end
+  local parts, keys, n = {}, {}, #v
+  for i = 1, n do parts[#parts + 1] = literal(v[i]) end
+  for k in pairs(v) do
+    if not (type(k) == "number" and k >= 1 and k <= n and math.floor(k) == k) then keys[#keys + 1] = k end
+  end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do
+    local prefix = (type(k) == "string" and k:match("^[%a_][%w_]*$")) and (k .. " = ") or ("[" .. literal(k) .. "] = ")
+    parts[#parts + 1] = prefix .. literal(v[k])
+  end
+  return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+local function call(path, ...)
+  local args = {}
+  for i = 1, select("#", ...) do args[i] = literal(select(i, ...)) end
+  return path .. "(" .. table.concat(args, ", ") .. ")"
+end
+
+local function dispatcher(kind, arg, expr)
+  return { __morpher_dispatcher = true, kind = kind or "", arg = arg or "", expr = expr or "" }
+end
+
+-- hl.dsp.anything(...) -> what it would dispatch: exec for exec_cmd, else the Lua call
+local function dsp(path)
+  return setmetatable({ path = path }, {
+    __index = function(self, k) return dsp(self.path .. "." .. tostring(k)) end,
+    __call = function(self, ...)
+      local first, expr = ..., call(self.path, ...)
+      if self.path == "hl.dsp.exec_cmd" and type(first) == "string" then return dispatcher("exec", first, expr) end
+      return dispatcher("lua", expr, expr)
+    end,
+  })
+end
+
+-- Stand-in for every Hyprland value the config reads. Loops, comparisons, maths and
+-- concatenation over it must not abort the scan halfway: ipairs yields nothing,
+-- list[1]/list[0] answer, other numbers are nil (so `while list[i]` ends).
+local noop
+local zero = function() return 0 end
+noop = setmetatable({}, {
+  __index = function(_, k)
+    if type(k) == "number" and k ~= 1 and k ~= 0 then return nil end
+    return noop
+  end,
+  __call = function() return noop end,
+  __len = zero, __unm = zero, __add = zero, __sub = zero, __mul = zero, __div = zero,
+  __mod = zero, __idiv = zero, __pow = zero,
+  __lt = function() return false end,
+  __le = function() return false end,
+  __concat = function(a, b)
+    if rawequal(a, noop) then return tostring(b) end
+    return tostring(a)
+  end,
+  __tostring = function() return "" end,
+})
+local raw_ipairs = ipairs
+function ipairs(list)
+  if rawequal(list, noop) then return function() end, list, 0 end
+  return raw_ipairs(list)
+end
+
+hl = setmetatable({
+  dsp = dsp("hl.dsp"),
+  bind = function(keys, d, opts)
+    opts = opts or {}
+    if opts.description and opts.description ~= "" then
+      local mask, key = split_keys(keys)
+      local kind, arg = "", ""
+      if type(d) == "table" and d.__morpher_dispatcher then
+        kind, arg = d.kind or "", d.arg or d.expr or ""
+      elseif type(d) == "string" and d ~= "" then
+        kind, arg = "exec", d
+      elseif o and o.bind_commands and o.bind_commands[d] then
+        kind, arg = "exec", o.bind_commands[d]
+      elseif o and o.bind_expressions and o.bind_expressions[d] then
+        kind, arg = "lua", o.bind_expressions[d]
+      end
+      print(table.concat({ tostring(mask), opts.description, key, kind, arg }, "\t"))
+    end
+    return noop
+  end,
+  get_config = function() return nil end,
+}, { __index = function() return noop end })
+
+local config = os.getenv("HOME") .. "/.config/hypr/hyprland.lua"
+local f = io.open(config, "r")
+if f then
+  f:close()
+  -- stops a runaway loop long before the timeout (which still covers coroutines)
+  debug.sethook(function() error("instruction limit exceeded") end, "", 50000000)
+  local ok, err = pcall(dofile, config)
+  debug.sethook()
+  if not ok and os.getenv("DEBUG") == "1" then io.stderr:write("[DEBUG] lua bind scan failed: " .. tostring(err) .. "\n") end
+end
+LUA
+  )
+}
+
+mods_text() {
+  case $1 in
+    0) ;; 1) printf SHIFT ;; 4) printf CTRL ;; 5) printf 'SHIFT CTRL' ;; 8) printf ALT ;;
+    9) printf 'SHIFT ALT' ;; 12) printf 'CTRL ALT' ;; 13) printf 'SHIFT CTRL ALT' ;;
+    64) printf SUPER ;; 65) printf 'SUPER SHIFT' ;; 68) printf 'SUPER CTRL' ;; 69) printf 'SUPER SHIFT CTRL' ;;
+    72) printf 'SUPER ALT' ;; 73) printf 'SUPER SHIFT ALT' ;; 76) printf 'SUPER CTRL ALT' ;; 77) printf 'SUPER SHIFT CTRL ALT' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# "mods,key,description,dispatcher,arg" per bind. Plain `hyprctl binds`, not -j: its
+# JSON has been broken (0.56 misaligned fields, quotes in args before that).
+hypr_binds() {
+  local mask key code desc disp arg
+  hyprctl binds | awk '
+    function emit() { if (!open) return; open = 0; printf "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n", f["modmask"], f["key"], f["keycode"], f["description"], f["dispatcher"], f["arg"] }
+    /^bind/ { emit(); open = 1; delete f; next }
+    open && match($0, /^\t[a-z]+: /) { f[substr($0, 2, RLENGTH - 3)] = substr($0, RLENGTH + 1) }
+    END { emit() }' |
+    while IFS=$'\x1f' read -r mask key code desc disp arg; do
+      # Lua binds report "SUPER + code:20"; the modifiers are in modmask already
+      key=${key##* + }
+      [[ -z $key && $code != 0 ]] && key=code:$code
+      [[ -z $key && -n $desc ]] && key=${LUA_KEY["$mask,$desc"]}
+      # 0.57 reports Lua binds as "HL.Dispatcher(name)" or "function: 0x..."
+      [[ $disp == HL.Dispatcher\(* || $disp == function:* ]] && disp=__lua
+      if [[ $disp == __lua && -n $desc && -n $key ]]; then
+        disp=${LUA_KIND["$mask,$desc,$key"]}
+        arg=${LUA_ARG["$mask,$desc,$key"]}
+      fi
+      [[ -z $desc && $disp == __lua ]] && continue
+      # the Copilot key only repeats another bind
+      [[ $key == code:201 ]] && continue
+      case $key in
+        comma) key=COMMA ;; grave) key="~" ;; period) key=PERIOD ;; minus) key=MINUS ;; equal) key=EQUAL ;; slash) key=SLASH ;;
+      esac
+      printf '%s,%s,%s,%s,%s\n' "$(mods_text "$mask")" "$key" "$desc" "$disp" "${arg//~\/.local\/share\/morpher\/bin\//}"
+    done
+}
+
+# shortcuts of the web-app extension, which Hyprland doesn't know about
+static_binds() {
+  echo "SHIFT ALT,L,Copy URL from Web App,sendshortcut,SHIFT ALT,L,"
+  echo "SHIFT ALT,D,Download Video from Web App,sendshortcut,SHIFT ALT,D,"
+}
+
+# "<chords padded to 35> → <action>\t<dispatcher>\t<arg>". Only the named actions merge
+# a second chord into the first one's row, and only when both run the same thing and
+# the pair fits the column (Alt+Tab vs Shift+Alt+Tab say the same yet differ).
+format_rows() {
+  awk -F, '
+    BEGIN { column = 35; merges["Close window"] = 1; merges["Calculator"] = 1 }
+    {
+      chord = $1 " + " $2
+      gsub(/^[ \t]*\+?[ \t]*/, "", chord); gsub(/[ \t]+$/, "", chord)
+      action = $3; disp = $4; arg = ""
+      for (i = 5; i <= NF; i++) arg = arg $i (i < NF ? "," : "")
+      if (action == "") {
+        # no description: show the command it runs
+        for (i = 4; i <= NF; i++) action = action $i (i < NF ? "," : "")
+        sub(/,$/, "", action)
+        gsub(/(^|,)[[:space:]]*exec[[:space:]]*,?/, "", action)
+        gsub(/(^|[[:space:]])uwsm(-app| app)[[:space:]]+--[[:space:]]+/, "", action)
+        gsub(/^[ \t]+|[ \t]+$/, "", action)
+        gsub(/[ \t]+/, " ", chord)
+      }
+      if (action == "") next
+      id = action SUBSEP disp SUBSEP arg
+      both = ""
+      if (action in merges && disp != "" && id in lead) both = chords[lead[id]] " / " chord
+      if (both != "" && length(both) <= column) chords[lead[id]] = both
+      else { n++; chords[n] = chord; actions[n] = action; disps[n] = disp; args[n] = arg; lead[id] = n }
+    }
+    END { for (i = 1; i <= n; i++) printf "%-*s → %s\t%s\t%s\n", column, chords[i], actions[i], disps[i], args[i] }'
+}
+
+# fixed order; the first chord of a merged row decides (so "SUPER SHIFT + RETURN /
+# SUPER SHIFT + B" doesn't count as the alternate-browser chord); later rules win
+order_rows() {
+  awk -F '\t' '
+    BEGIN {
+      n = split("Keybindings|Morpher menu|Terminal", early, "|")
+      split("File manager|Launch apps|System menu|Theme menu|Full screen|Full width|Close window|Close all windows|Lock system|Toggle window floating|Toggle window split|Pop window|Universal|Clipboard|Audio controls|Bluetooth controls|Wifi controls|Emojis|Color picker|Screenshot|Screenrecording|Tmux|Herdr", mid, "|")
+    }
+    {
+      line = $1
+      sub(/ \/ [^→]*→/, " →", line)
+      p = 50
+      for (i = 1; i <= n; i++) if (index(line, early[i])) p = i - 1
+      if (line ~ /Browser/ && line !~ /Browser[[:space:]]*\(/ && line !~ /SUPER SHIFT.*\+.*B.*→.*Browser/) p = 3
+      if (line ~ /File manager/ && line !~ /File manager \(cwd\)/) p = 4
+      for (i = 2; i <= 23; i++) if (index(line, mid[i])) p = i + 3
+      if (line ~ /SUPER SHIFT.*\+.*B.*→.*Browser/) p = 27
+      if (line ~ /File manager \(cwd\)/) p = 28
+      if (line ~ /(Switch|Next|Former|Previous).*workspace/) p = 29
+      if (line ~ /Move window to workspace/) p = 30
+      if (line ~ /Move window silently to workspace/) p = 31
+      if (line ~ /Swap window/) p = 32
+      if (line ~ /Focus/) p = 33
+      if (line ~ /Move window$/) p = 34
+      if (line ~ /Resize window/) p = 35
+      if (line ~ /Expand window/) p = 36
+      if (line ~ /Shrink window/) p = 37
+      if (line ~ /scratchpad|Quake console/) p = 38
+      if (line ~ /notification/) p = 39
+      if (line ~ /Toggle window transparency/) p = 40
+      if (line ~ /Toggle workspace gaps/) p = 41
+      if (line ~ /Toggle nightlight/) p = 42
+      if (line ~ /Toggle locking/) p = 43
+      if (line ~ /group/) p = 94
+      if (line ~ /Scroll active workspace/) p = 95
+      if (line ~ /Cycle to/) p = 96
+      if (line ~ /Reveal active/) p = 97
+      if (line ~ /Apple Display/) p = 98
+      if (line ~ /XF86/) p = 99
+      if (line ~ /Tmux keybindings/) p = 100
+      if (line ~ /Herdr keybindings/) p = 101
+      printf "%d\t%s\n", p, $0
+    }' | sort -k1,1n -k2,2 | cut -f2-
+}
+
+# fails when Hyprland reported nothing, so a broken hyprctl is never cached
+build_records() {
+  local binds
+  scan_lua
+  binds=$(hypr_binds)
+  {
+    [[ -n $binds ]] && printf '%s\n' "$binds"
+    static_binds
+  } | awk '!seen[$0]++' | name_keys | format_rows | order_rows
+  [[ -n $binds ]]
+}
+
+records() {
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/morpher name file tmp
+  name=keybindings-$({
+    printf 'v19\n'
+    keyboard
+    hyprctl devices 2>/dev/null | grep -F 'active keymap:'
+    hyprctl binds 2>/dev/null
+  } | sha256sum | awk '{ print $1 }').records
+  file=$dir/$name
+  if [[ -s $file ]]; then
+    cat "$file"
+    return
+  fi
+  if mkdir -p "$dir" 2>/dev/null && tmp=$(mktemp "$dir/keybindings.XXXXXX"); then
+    if build_records >"$tmp"; then
+      mv "$tmp" "$file"
+      find "$dir" -maxdepth 1 -type f -name 'keybindings-*.records' ! -name "$name" -delete 2>/dev/null
+      cat "$file"
+      return
+    fi
+    rm -f "$tmp"
+  fi
+  build_records
+}
+
+trim() {
+  local v=$1
+  v=${v#"${v%%[![:space:]]*}"}
+  printf '%s\n' "${v%"${v##*[![:space:]]}"}"
+}
+lua_str() { jq -Rnr --arg value "$1" '$value | @json'; }
+# a Lua dispatch counts when hyprctl says nothing or "ok"
+lua_dispatch() {
+  local out
+  out=$(hyprctl dispatch "$1" 2>&1) || return 1
+  [[ -z $out || $out == ok ]] || return 1
+  [[ -n $out ]] && printf '%s\n' "$out"
+  return 0
+}
+run_bind() { # dispatcher arg
+  local mods key win rest
+  case $1 in
+    exec) [[ -n $2 ]] && { lua_dispatch "hl.dsp.exec_cmd($(lua_str "$2"))" || hyprctl dispatch exec "$2"; } ;;
+    sendshortcut)
+      [[ -n $2 ]] || return
+      IFS=, read -r mods key win rest <<<"$2"
+      mods=$(trim "$mods") key=$(trim "$key") win=$(trim "$win")
+      [[ -z $win ]] && win=activewindow
+      local m k w
+      m=$(lua_str "$mods") k=$(lua_str "$key") w=$(lua_str "$win")
+      if [[ -n $key ]] && lua_dispatch "hl.dsp.send_key_state({ mods = $m, key = $k, state = \"down\", window = $w })"; then
+        sleep 0.05
+        lua_dispatch "hl.dsp.send_key_state({ mods = $m, key = $k, state = \"up\", window = $w })"
+        return
+      fi
+      hyprctl dispatch sendshortcut "$2"
+      ;;
+    lua) [[ -n $2 ]] && hyprctl dispatch "$2" ;;
+    "") return 1 ;;
+    *) if [[ -n $2 ]]; then hyprctl dispatch "$1" "$2"; else hyprctl dispatch "$1"; fi ;;
+  esac
+}
+
+if [[ $1 == --print || $1 == -p ]]; then
+  records | cut -f1
+else
+  all=$(records)
+  pick=$(cut -f1 <<<"$all" | morpher-menu-select "Keybindings" -- --width 800 --height 500)
+  if [[ -n $pick ]]; then
+    record=$(awk -F '\t' -v s="$pick" '$1 == s { print; exit }' <<<"$all")
+    run_bind "$(cut -f2 <<<"$record")" "$(cut -f3- <<<"$record")"
+  fi
+fi

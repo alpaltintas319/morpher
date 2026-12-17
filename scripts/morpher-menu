@@ -1,0 +1,30 @@
+#!/bin/bash
+# morpher:summary=Control the Morpher menu (toggle / summon / close / refresh)
+# morpher:args=[toggle|summon|close|refresh|ping] [route]
+# morpher:examples=morpher menu | morpher menu toggle system | morpher menu summon settings.look.theme | morpher menu refresh
+# The menu is the shell's core.menu plugin; the route goes to it as JSON.
+
+set -euo pipefail
+verb=${1-toggle}
+route=${2-root}
+case $verb in
+  toggle | summon) exec morpher-shell shell "$verb" core.menu "$(jq -nc --arg menu "$route" '{menu: $menu}')" ;;
+  close) exec morpher-shell shell hide core.menu ;;
+  refresh | ping) exec morpher-shell shell call core.menu "$verb" "{}" ;;
+  -h | --help | help)
+    cat <<USAGE
+Usage: morpher menu [verb] [route]
+
+Verbs:
+  toggle [route]   Open the menu at <route>, or close it if already open. Default verb.
+  summon [route]   Always open the menu (no close-if-visible toggle).
+  close            Close the menu if it is visible.
+  refresh          Re-parse the menu JSONC files.
+  ping             Health check.
+
+Route is an item id (e.g. settings.look.theme) or alias (e.g. theme). Defaults to
+"root", which opens the top-level menu.
+USAGE
+    ;;
+  *) echo "morpher-menu: unknown verb '$verb'. Try 'morpher menu --help'." >&2; exit 2 ;;
+esac

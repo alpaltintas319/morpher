@@ -1,0 +1,17 @@
+#!/bin/bash
+# morpher:summary=Show the notch OSD
+# morpher:args=[-i <icon>] [-m <text>] [-p <0-100>] [-d <ms>]
+icon= message= progress= duration=
+while (( $# )); do
+  case $1 in
+    -i | --icon) icon=$2; shift 2 ;;
+    -m | --message) message=$2; shift 2 ;;
+    -p | --progress) progress=$2; shift 2 ;;
+    -d | --duration) duration=$2; shift 2 ;;
+    -h | --help) echo "usage: morpher-osd [-i <icon>] [-m <text>] [-p <0-100>] [-d <ms>]"; exit 0 ;;
+    *) echo "Unknown OSD option: $1" >&2; exit 1 ;;
+  esac
+done
+morpher-shell -q osd show "$(jq -cn --arg icon "$icon" --arg message "$message" --arg value "$progress" \
+  --arg progressText "${progress:+$progress%}" --arg duration "$duration" \
+  '{$icon, $message, $value, $progressText, max: "100", $duration}')"

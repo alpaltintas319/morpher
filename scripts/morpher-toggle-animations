@@ -1,0 +1,12 @@
+#!/bin/bash
+# morpher:summary=Toggle animations, blur and shadows (slow without a GPU)
+# morpher:args=[toggle|on|off]
+# the flag means "animations off", hence on/off swapped
+case ${1:-toggle} in
+  toggle) morpher-hyprland-toggle no-animations toggle ;;
+  on) morpher-hyprland-toggle no-animations off ;;
+  off) morpher-hyprland-toggle no-animations on ;;
+  *) echo "Usage: morpher-toggle-animations [toggle|on|off]" >&2; exit 1 ;;
+esac
+morpher-hyprland-toggle-enabled no-animations && state=disabled || state=enabled
+morpher-notification-send -g 󰗘 "Animations $state"

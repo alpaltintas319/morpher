@@ -1,0 +1,57 @@
+#!/usr/bin/python3 -I
+# morpher:summary=Measure internet speed (Ookla speedtest) for the speed test panel
+# Prints "down <Mbps>" while downloading, then "up <Mbps>", then the final
+# "down"/"up" averages. Stops the test when killed or when its parent goes away.
+import json, os, shutil, signal, subprocess, sys, threading, time
+
+if len(sys.argv) > 1:
+    print("usage: morpher-network-speedtest", file=sys.stderr)
+    sys.exit(2)
+if not shutil.which("speedtest"):
+    print("The speed test client is missing: install ookla-speedtest-bin", file=sys.stderr)
+    sys.exit(1)
+
+parent = os.getppid()
+test = subprocess.Popen(
+    ["speedtest", "--accept-license", "--accept-gdpr", "-f", "jsonl", "-p", "yes", "--progress-update-interval=250"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+def stop(*_):
+    try: os.killpg(test.pid, signal.SIGTERM)
+    except ProcessLookupError: pass
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+
+def orphan_watch():
+    while test.poll() is None:
+        if os.getppid() != parent: stop()
+        time.sleep(1)
+threading.Thread(target=orphan_watch, daemon=True).start()
+
+def mbps(part):
+    return f"{part.get('bandwidth', 0) * 8 / 1e6:.2f}"
+
+errors = []
+for line in test.stdout:
+    try: event = json.loads(line)
+    except ValueError: continue
+    kind = event.get("type")
+    if kind in ("download", "upload") and event.get(kind, {}).get("bandwidth"):
+        print(("down " if kind == "download" else "up ") + mbps(event[kind]), flush=True)
+    elif kind == "result":
+        print("down " + mbps(event.get("download", {})), flush=True)
+        print("up " + mbps(event.get("upload", {})), flush=True)
+    elif kind == "log" and event.get("level") == "error":
+        errors.append(event.get("message", ""))
+
+for line in test.stderr:
+    try:
+        event = json.loads(line)
+        if event.get("level") == "error": errors.append(event.get("message", ""))
+    except ValueError:
+        if line.strip(): errors.append(line.strip())
+code = test.wait()
+if code != 0:
+    print(errors[-1] if errors else "Speed test failed", file=sys.stderr)
+sys.exit(code)

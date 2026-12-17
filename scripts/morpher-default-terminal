@@ -1,0 +1,19 @@
+#!/bin/bash
+# morpher:summary=Show or set the default terminal (xdg-terminal-exec)
+# morpher:args=[ghostty]
+[[ ${1:-} == --install ]] && shift
+if (( $# == 0 )); then
+  id=$(xdg-terminal-exec --print-id 2>/dev/null); id=${id%%:*}
+  case $id in
+    com.mitchellh.ghostty.desktop) echo ghostty ;;
+    *) echo "$id" ;;
+  esac
+  exit 0
+fi
+case $1 in
+  ghostty) id=com.mitchellh.ghostty.desktop name=Ghostty glyph= ;;
+  *) echo "Usage: morpher-default-terminal <ghostty>"; exit 1 ;;
+esac
+command -v "$1" &>/dev/null || { echo "$name is not installed; install it first" >&2; exit 1; }
+printf '# Terminal emulator preference order for xdg-terminal-exec\n# The first found and valid terminal will be used\n%s\n' "$id" >~/.config/xdg-terminals.list
+morpher-notification-send -g "$glyph" "$name is now the default terminal"

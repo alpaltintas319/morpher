@@ -1,0 +1,9 @@
+#!/bin/bash
+# morpher:summary=Succeed when the computer has an NVIDIA GPU
+shopt -s nullglob
+gpus() {   # NVIDIA display controllers: PCI vendor 0x10de, class 0x03xxxx
+  for dev in /sys/bus/pci/devices/*; do
+    [[ $(<"$dev/vendor") == 0x10de && $(<"$dev/class") == 0x03* ]] && echo "$dev"
+  done
+}
+[[ -n $(gpus) ]]

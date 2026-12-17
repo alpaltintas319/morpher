@@ -1,0 +1,56 @@
+#!/bin/bash
+# morpher:summary=Show or change the focused screen's brightness (backlight inside, DDC/CI outside)
+# morpher:args=[--no-osd] [--monitor <name>] [+5%|5%-|<n>%|on|off]
+# No step: print the brightness in percent. on/off: screen power (DPMS).
+osd=1
+monitor=
+while (( $# )); do
+  case $1 in
+    --no-osd) osd=0; shift ;;
+    --monitor) [[ -n $2 ]] || exit 1; monitor=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+step=$1
+[[ -n $monitor ]] || monitor=$(morpher-hyprland-monitor-focused 2>/dev/null)
+
+case $step in
+  off) morpher-compositor dpms off; exit 0 ;;
+  on)
+    # already on everywhere: skip, waking DPMS again makes some panels flicker
+    morpher-compositor monitors 2>/dev/null | jq -e 'map(select(.disabled == false)) | length > 0 and all(.dpmsStatus)' &>/dev/null ||
+      morpher-compositor dpms on
+    exit 0 ;;
+esac
+
+backlight_percent() { brightnessctl -d "$1" -m 2>/dev/null | awk -F, '{ gsub("%", "", $4); print $4; ok = 1 } END { exit !ok }'; }
+
+external=0
+[[ -n $monitor && ! $monitor =~ ^(eDP|LVDS|DSI)- ]] && external=1
+
+if [[ -z $step ]]; then
+  if (( external )); then exec morpher-brightness-display-ddc "$monitor"; fi
+  device=$(morpher-hw-display) || exit 1
+  backlight_percent "$device"
+  exit
+fi
+
+# held keys fire fast: drop presses while one is still running
+exec {lock}>"${XDG_RUNTIME_DIR:-/tmp}/morpher-brightness-display.lock"
+flock -n "$lock" || exit 0
+
+if (( external )); then
+  percent=$(morpher-brightness-display-ddc "$monitor" "$step") || exit 1
+else
+  device=$(morpher-hw-display) || exit 1
+  now=$(backlight_percent "$device") || exit 1
+  # 5% steps, but 1% steps at the dark end; never all the way to 0
+  case $step in
+    +5%) (( now < 5 )) && next=$(( now + 1 )) || next=$(( now + 5 )); (( next > 100 )) && next=100; step=$next% ;;
+    5%-) (( now <= 5 )) && next=$(( now - 1 )) || next=$(( now - 5 )); (( next < 1 )) && next=1; step=$next% ;;
+  esac
+  brightnessctl -d "$device" set "$step" >/dev/null
+  percent=$(backlight_percent "$device")
+fi
+(( osd )) && morpher-osd -i brightness -p "$percent"
+exit 0

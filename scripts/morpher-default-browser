@@ -1,0 +1,22 @@
+#!/bin/bash
+# morpher:summary=Show or set the default browser
+# morpher:args=[chromium|chrome|brave|brave-origin|edge|firefox|zen]
+[[ ${1:-} == --install ]] && shift
+# id|command|desktop file|name|glyph
+browsers="chromium|chromium|chromium.desktop|Chromium|
+chrome|google-chrome-stable|google-chrome.desktop|Chrome|󰊯
+brave|brave|brave-browser.desktop|Brave|󰖟
+brave-origin|brave-origin|brave-origin.desktop|Brave Origin|󰖟
+edge|microsoft-edge-stable|microsoft-edge.desktop|Edge|󰇩
+firefox|firefox|firefox.desktop|Firefox|󰈹
+zen|zen-browser|zen.desktop|Zen|󰖟"
+if (( $# == 0 )); then
+  current=$(morpher-cmd-default-browser)
+  awk -F'|' -v d="$current" '$3 == d { print $1; found = 1 } END { if (!found) print d }' <<<"$browsers"
+  exit 0
+fi
+IFS='|' read -r id cmd desktop name glyph < <(awk -F'|' -v b="$1" '$1 == b' <<<"$browsers")
+[[ -n $id ]] || { echo "Usage: morpher-default-browser <chromium|chrome|brave|brave-origin|edge|firefox|zen>"; exit 1; }
+command -v "$cmd" &>/dev/null || { echo "$name is not installed; install it first" >&2; exit 1; }
+env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser "$desktop" || exit 1
+morpher-notification-send -g "$glyph" "$name is now the default browser"

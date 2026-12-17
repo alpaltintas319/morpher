@@ -1,0 +1,58 @@
+#!/bin/bash
+# morpher:summary=Generate a theme's colors.toml from its alacritty.toml palette
+# morpher:args=<theme-dir>
+# morpher:hidden=true
+# For themes that only ship an alacritty.toml. Does nothing when colors.toml exists,
+# there is no alacritty.toml, or it lacks one of the 8 normal colours.
+
+set -e
+dir=${1:-}
+[[ -n $dir ]] || { echo "Usage: morpher-theme-colors-from-alacritty <theme-dir>" >&2; exit 1; }
+[[ -f $dir/colors.toml || ! -f $dir/alacritty.toml ]] && exit 0
+
+# "<section>.<key>\t#hex" for every key whose value is one hex colour (quoted or not,
+# 0x/# prefix, trailing comment ok). `normal.black` under [colors] counts as
+# colors.normal.black; a real [colors.normal] section wins, and the first valid
+# occurrence of a key wins.
+declare -A A
+while IFS=$'\t' read -r k v; do A[$k]=$v; done < <(awk '
+  /^[ \t]*\[/ {
+    l = $0; sub(/^[ \t]+/, "", l)
+    section = (l ~ /^\[[^]]*\][ \t]*$/) ? substr(l, 2, index(l, "]") - 2) : ""
+    next
+  }
+  section != "" && (eq = index($0, "=")) {
+    k = substr($0, 1, eq - 1); gsub(/^[ \t]+|[ \t]+$/, "", k)
+    if (k == "" || k ~ /^#/) next
+    v = substr($0, eq + 1); gsub(/^[ \t]+|[ \t]+$/, "", v)
+    if (v !~ /^["'\''](0[xX]|#)?[0-9a-fA-F]{6}(["'\'']([ \t]*#.*)?)?$/ && v !~ /^(0[xX])?[0-9a-fA-F]{6}([ \t]*#.*)?$/) next
+    match(v, /[0-9a-fA-F]{6}/); hex = tolower(substr(v, RSTART, RLENGTH))
+    p = section "." k
+    if (section == "colors" && index(k, ".")) { if (!(p in dotted)) dotted[p] = hex }
+    else if (!(p in direct)) direct[p] = hex
+  }
+  END {
+    for (p in direct) print p "\t#" direct[p]
+    for (p in dotted) if (!(p in direct)) print p "\t#" dotted[p]
+  }' "$dir/alacritty.toml")
+
+names=(black red green yellow blue magenta cyan white)
+c=()
+for i in {0..7}; do
+  c[i]=${A[colors.normal.${names[i]}]}
+  if [[ -z ${c[i]} ]]; then
+    echo "Warning: Cannot extract all normal colors from $dir/alacritty.toml, skipping generation" >&2
+    exit 0
+  fi
+done
+for i in {0..7}; do c[i + 8]=${A[colors.bright.${names[i]}]:-${c[i]}}; done
+bg=${A[colors.primary.background]:-${c[0]}}
+fg=${A[colors.primary.foreground]:-${c[7]}}
+c[0]=$bg c[7]=$fg
+sel=${A[colors.selection.background]:-$fg}
+
+mkdir -p "$dir"
+{
+  printf 'accent = "%s"\nselection = "%s"\n\nbackground = "%s"\nforeground = "%s"\n\n' "${c[4]}" "$sel" "$bg" "$fg"
+  for i in {0..15}; do printf 'color%d = "%s"\n' "$i" "${c[i]}"; done
+} >"$dir/colors.toml"

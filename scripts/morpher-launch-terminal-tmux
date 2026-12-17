@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Terminal attached to tmux (new session "Work" if none)
+exec morpher-launch-terminal bash -c "tmux attach || tmux new -s Work"

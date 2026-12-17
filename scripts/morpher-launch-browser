@@ -1,0 +1,38 @@
+#!/bin/bash
+# morpher:summary=Open the default browser (optionally with URLs, or --private)
+# morpher:args=[--private] [url...]
+# the program a .desktop file runs (first word of Exec=)
+desktop_exec() {
+  local dir
+  IFS=: read -ra dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+  for dir in "${dirs[@]}"; do
+    [[ -f $dir/applications/$1 ]] && { sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$dir/applications/$1" | head -1; return; }
+  done
+}
+browser=$(desktop_exec "$(morpher-cmd-default-browser)")
+if [[ -z $browser ]]; then
+  echo "morpher-launch-browser: no default browser found; set one with 'morpher default browser <browser>'" >&2
+  morpher-notification-send -u critical -g 󰖟 "No default browser found" "Install a browser or set one with: morpher default browser <browser>"
+  exit 1
+fi
+# each browser family spells "private window" differently
+private=--incognito
+if [[ " $* " == *" --private "* ]]; then
+  if $browser --help 2>/dev/null | grep -q MOZ_LOG; then private=--private-window
+  elif [[ $browser =~ edge ]]; then private=--inprivate
+  fi
+else
+  private=--private
+fi
+args=("${@/--private/$private}")
+# a running browser takes the URLs over its own channel; else start one
+morpher-cmd-browser-handoff "$browser" "${args[@]}" ||
+  systemd-run --user --quiet --collect --unit="morpher-browser-$(date +%s%N)" \
+    --property=StandardOutput=null --property=StandardError=null uwsm-app -- "$browser" "${args[@]}"
+# opening a URL: bring the browser to the front
+for arg; do
+  [[ $arg == --private ]] && continue
+  morpher-compositor ready && morpher-compositor focus-app "^$(basename "$browser" -stable).*$"
+  break
+done
+exit 0

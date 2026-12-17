@@ -1,0 +1,12 @@
+#!/bin/bash
+# morpher:summary=Succeed when hibernation can work here
+# needs: the kernel offering "disk", disk swap (not zram) bigger than the
+# hibernation image, and the resume hook config
+[[ -r /sys/power/state && -r /sys/power/image_size ]] || exit 1
+[[ " $(</sys/power/state) " == *" disk "* ]] || exit 1
+image=$(</sys/power/image_size)
+[[ $image =~ ^[0-9]+$ ]] || exit 1
+swap=$(( 1024 * $(awk '!/Filename|zram/ { s += $3 } END { print s + 0 }' /proc/swaps) ))
+(( swap > image )) || exit 1
+# the initramfs must have the resume hook
+grep -hsE '^[[:space:]]*HOOKS(\+?=)' /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf | grep -qw resume

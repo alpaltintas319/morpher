@@ -1,0 +1,12 @@
+#!/bin/bash
+# morpher:summary=Exit 0 when Hyprland holds a session lock, 1 when not, 2 when it can't tell
+# morpher:hidden=true
+# Hyprland has no lock query, but a lock shows up as LOCK in a monitor's
+# solitaryBlockedBy (even after the locker died, the case that matters).
+# A monitor without a workspace stops at WORKSPACE before checking LOCK, so it
+# says nothing; with only such monitors the answer is 2.
+monitors=$(hyprctl -j monitors 2>/dev/null) || exit 2
+state=$(jq 'def b: .solitaryBlockedBy // [];
+  if any(.[]; b | index("LOCK")) then 0 elif any(.[]; b | index("WORKSPACE") | not) then 1 else 2 end' <<<"$monitors" 2>/dev/null)
+[[ $state == [01] ]] && exit "$state"
+exit 2

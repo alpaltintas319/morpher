@@ -1,0 +1,55 @@
+#!/bin/bash
+# morpher:summary=Launch the Morpher screensaver in the default terminal on the system with the correct font configuration.
+# morpher:args=[force]
+# One screensaver window per monitor; "force" starts it even when it is turned off.
+
+pgrep -f '[o]rg.morpher.screensaver' && exit 0
+morpher-toggle-enabled screensaver-off && [[ $1 != force ]] && exit 1
+
+focused=$(morpher-hyprland-monitor-focused)
+terminal=$(xdg-terminal-exec --print-id)
+case $terminal in
+  *ghostty*) ;;
+  *) morpher-notification-send -g ✋ "Screensaver only runs in Ghostty"; exit 1 ;;
+esac
+
+focus() { morpher-compositor focus-monitor "$1"; }
+run_on() { # workspace command...
+  local ws=$1 cmd
+  shift
+  printf -v cmd '%q ' "$@"
+  morpher-compositor exec-on-workspace "$ws" "$cmd"
+}
+
+# listen before spawning anything, so a fast terminal's openwindow isn't missed
+exec {events}< <(morpher-compositor events)
+
+# a new window maps on whichever monitor is focused, so wait (max 5 s) for this one's
+# screensaver before moving focus on, or slow terminals pile onto the last monitor
+wait_window() {
+  local line deadline=$((SECONDS + 5))
+  while ((SECONDS < deadline)) && IFS= read -r -t $((deadline - SECONDS)) -u "$events" line; do
+    [[ $line == openwindow\>\>*,org.morpher.screensaver,* ]] && return 0
+  done
+}
+
+while read -r m special; do
+  focus "$m"
+  # share a special workspace already showing (like the scratchpad), so it stays open after
+  ws=${special:-special:screensaver-$m}
+  case $terminal in
+    *ghostty*) run_on "$ws" ghostty --class=org.morpher.screensaver --config-file="$MORPHER_PATH/settings/apps/ghostty/screensaver" --font-size=18 -e morpher-screensaver ;;
+  esac
+  wait_window
+done < <(morpher-compositor monitors | jq -r '.[] | "\(.name) \(.specialWorkspace.name)"')
+focus "$focused"
+
+# Emptying a special workspace focuses its monitor, so the last screensaver to close would
+# take focus along: give it back once they're all gone. The class travels in the env, since
+# in argv the screensaver's own pgrep/pkill would match this.
+(
+  while morpher-compositor windows | SCREENSAVER=org.morpher.screensaver jq -e 'any(.[]; .mapped and .class == env.SCREENSAVER)' >/dev/null; do
+    IFS= read -r -u "$events" line || exit
+  done
+  focus "$focused"
+) >/dev/null 2>&1 &

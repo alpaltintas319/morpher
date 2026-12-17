@@ -1,0 +1,4 @@
+#!/bin/bash
+# morpher:summary=Open the emoji picker
+# morpher:group=menu
+morpher-shell shell toggle core.emojis

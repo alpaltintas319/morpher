@@ -1,0 +1,30 @@
+#!/bin/bash
+# morpher:summary=Share clipboard, files, or folders with LocalSend
+# morpher:group=share
+# morpher:name=
+# morpher:args=<clipboard|file|folder> [path...]
+# morpher:examples=morpher share clipboard | morpher share file ~/Downloads/example.txt
+# Sends with LocalSend in its own user service. The clipboard goes as a temp .txt that
+# is left for the system to clean up (LocalSend reads it after this returns).
+
+(($#)) || { echo "Usage: morpher-menu-share [clipboard|file|folder]"; exit 1; }
+mode=$1
+shift
+if [[ $mode == clipboard ]]; then
+  files=("$(mktemp --suffix=.txt)")
+  wl-paste >"${files[0]}"
+elif (($#)); then
+  files=("$@")
+else
+  [[ $mode == folder ]] && args=(--title "Share folder" --directory) || args=(--title "Share files" --multiple)
+  # exit 1 = cancelled, more = the chooser never opened
+  picked=$(morpher-file-select "${args[@]}") || rc=$?
+  if ((${rc:-0} > 1)); then
+    morpher-notification-send -g "" -u critical "Could not share" "The file chooser did not open"
+    exit 1
+  fi
+  [[ -n $picked ]] || exit 0
+  readarray -t files <<<"$picked"
+fi
+systemd-run --user --quiet --collect localsend --headless send "${files[@]}"
+exit 0

@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Toggle window gaps between none and the default
+morpher-hyprland-toggle window-no-gaps

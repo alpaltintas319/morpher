@@ -1,0 +1,20 @@
+#!/bin/bash
+# morpher:summary=Open a URL as a web app window (needs a Chromium-based browser)
+# morpher:args=<url> [browser flags...]
+# the program a .desktop file runs (first word of Exec=)
+desktop_exec() {
+  local dir
+  IFS=: read -ra dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+  for dir in "${dirs[@]}"; do
+    [[ -f $dir/applications/$1 ]] && { sed -n 's/^Exec=\([^ ]*\).*/\1/p' "$dir/applications/$1" | head -1; return; }
+  done
+}
+browser=$(morpher-cmd-default-browser)
+[[ $browser == @(google-chrome*|brave*|microsoft-edge*|opera*|vivaldi*|helium*) ]] || browser=chromium.desktop
+browser=$(desktop_exec "$browser")
+if [[ -z $browser ]]; then
+  echo "morpher-launch-webapp: web apps need a Chromium-based browser; install Chromium with 'morpher install browser chromium'" >&2
+  morpher-notification-send -u critical -g 󰖟 "Web apps need a Chromium-based browser" "Install Chromium with: morpher install browser chromium"
+  exit 1
+fi
+morpher-cmd-browser-handoff "$browser" --app="$1" "${@:2}" || exec setsid uwsm-app -- $browser --app="$1" "${@:2}"

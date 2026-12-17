@@ -1,0 +1,31 @@
+#!/bin/bash
+# morpher:summary=Change the output volume or mute, and show it on the OSD
+# morpher:args=raise|lower|mute-toggle|+N|-N
+sink=$(morpher-audio-output-sink)
+[[ -n $sink ]] || { echo "No audio output to control." >&2; exit 1; }
+percent() { LC_ALL=C pactl get-sink-volume "$sink" 2>/dev/null | awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { print $i + 0; exit } }'; }
+case ${1:-} in
+  raise) set -- +5 ;;
+  lower) set -- -5 ;;
+esac
+case ${1:-} in
+  mute-toggle)
+    # the mute key can fire twice (keyboard + headset); ignore a repeat within 250 ms
+    stamp=${XDG_RUNTIME_DIR:-/tmp}/morpher-audio-output-volume-mute-toggle.last
+    now=$(date +%s%3N)
+    last=$(cat "$stamp" 2>/dev/null || echo 0)
+    (( now - last < 250 )) && exit 0
+    echo "$now" >"$stamp"
+    pactl set-sink-mute "$sink" toggle ;;
+  [+-][0-9]*)
+    [[ $1 =~ ^[+-][0-9]+$ ]] || { echo "Unknown volume action: $1" >&2; exit 1; }
+    now=$(percent)
+    [[ -n $now ]] || { echo "Could not read volume for $sink." >&2; exit 1; }
+    next=$(( now + $1 )); (( next > 100 )) && next=100; (( next < 0 )) && next=0
+    pactl set-sink-mute "$sink" 0
+    pactl set-sink-volume "$sink" "$next%" ;;
+  *) echo "usage: morpher-audio-output-volume-stock raise|lower|mute-toggle|+N|-N" >&2; exit 1 ;;
+esac
+p=$(percent)
+if [[ $(LC_ALL=C pactl get-sink-mute "$sink" 2>/dev/null) == *yes ]] || (( ${p:-0} == 0 )); then icon=volume-muted; else icon=volume-high; fi
+morpher-osd -i "$icon" -p "${p:-0}"

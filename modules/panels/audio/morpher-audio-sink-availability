@@ -1,0 +1,7 @@
+#!/bin/bash
+# morpher:summary=Print each sink (or source) with 1 if usable, 0 if all its ports are unplugged
+# morpher:args=[sinks|sources]
+kind=${1:-sinks}
+[[ $kind == sources ]] || kind=sinks
+LC_ALL=C timeout 2 pactl -f json list "$kind" 2>/dev/null |
+  jq -r '.[] | "\(.name)\t\(if (.ports | length == 0) or any(.ports[]; .availability != "not available") then 1 else 0 end)"'

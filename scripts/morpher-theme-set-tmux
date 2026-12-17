@@ -1,0 +1,57 @@
+#!/bin/bash
+# morpher:summary=Sync current Morpher theme environment into tmux
+# morpher:hidden=true
+# Pushes the theme's env (gum_env.lua), COLORFGBG, window styles and cursor colour into
+# a running tmux server as ONE source-file script, recolours every pane's tty with OSC,
+# then pokes the pane programs (WINCH) and clients so they redraw.
+
+theme=$HOME/.local/state/morpher/current/theme
+colors=$theme/colors.toml
+tmux list-sessions >/dev/null 2>&1 || exit 0
+
+declare -A C
+while IFS=$'\t' read -r k v; do C[$k]=$v; done < <(morpher-theme-color --file "$colors" --all 2>/dev/null)
+mapfile -t sessions < <(tmux list-sessions -F '#{session_id}' 2>/dev/null | grep .)
+
+# one tmux command line, every argument single-quoted ('' inside → '"'"')
+script=()
+cmd() {
+  local a line= q="'"
+  for a; do line+="${line:+ }$q${a//$q/$q\"$q\"$q}$q"; done
+  script+=("$line")
+}
+env_all() {
+  cmd set-environment -g "$1" "$2"
+  local s
+  for s in "${sessions[@]}"; do cmd set-environment -t "$s" "$1" "$2"; done
+}
+
+if [[ -f $theme/gum_env.lua ]]; then
+  while IFS=$'\t' read -r k v; do
+    [[ -n $k && -n $v ]] && env_all "$k" "$v"
+  done < <(awk -F'"' '/hl\.env\("[A-Z0-9_]+", "[^"]+"\)/ { print $2 "\t" $4 }' "$theme/gum_env.lua")
+fi
+[[ ${C[mode]} == light ]] && env_all COLORFGBG "0;15" || env_all COLORFGBG "15;0"
+
+fg=${C[foreground]} bg=${C[background]}
+if [[ -f $colors && -n $fg && -n $bg ]]; then
+  cmd set-option -g window-style "fg=$fg,bg=$bg"
+  cmd set-option -g window-active-style "fg=$fg,bg=$bg"
+  # nvim resets the pane cursor with OSC 112; without a global colour tmux then hands
+  # the terminal the cursor of whatever theme it was launched with
+  [[ -n ${C[cursor]} ]] && cmd set-option -g cursor-colour "${C[cursor]}"
+fi
+((${#script[@]})) && printf '%s\n' "${script[@]}" | tmux source-file - >/dev/null 2>&1
+
+ttys() { tmux list-panes -a -F '#{pane_tty}' 2>/dev/null | sort -u | grep '^/dev/pts/'; }
+if [[ -f $colors ]] && osc=$(morpher-theme-osc "$colors") && [[ -n $osc ]]; then
+  while IFS= read -r t; do printf '%b' "$osc" >"$t" 2>/dev/null; done < <(ttys)
+fi
+while IFS= read -r t; do
+  pg=$(ps -o tpgid= -t "${t#/dev/}" 2>/dev/null | awk 'NF && $1 > 0 { print $1; exit }')
+  [[ -n $pg ]] && kill -WINCH "-$pg" 2>/dev/null
+done < <(ttys)
+while IFS= read -r c; do
+  [[ -n $c ]] && tmux refresh-client -t "$c" 2>/dev/null
+done < <(tmux list-clients -F '#{client_name}' 2>/dev/null)
+exit 0

@@ -1,0 +1,48 @@
+#!/bin/bash
+# morpher:summary=Regenerate the AI agent usage data files
+# morpher:args=[--force] [--limits-only] [--except <agent>] [agent...]
+# morpher:examples=morpher agent usage-update | morpher agent usage-update claude | morpher agent usage-update --except agy
+
+# Runs every morpher-agent-usage-<id> collector beside it side by side and stores each one's
+# JSON record as ~/.local/state/morpher/agents/usage/<id>.json, which the agents panel reads.
+
+dir=${XDG_STATE_HOME:-$HOME/.local/state}/morpher/agents/usage
+mkdir -p "$dir"
+
+flags=() only=()
+declare -A skip
+while (($#)); do
+  case $1 in
+    --force | --limits-only) flags+=("$1") ;;
+    --except) skip[$2]=1; shift ;;
+    *) only+=("$1") ;;
+  esac
+  shift
+done
+
+collect() { # collector id
+  local rec tmp
+  if ! rec=$("$1" "${flags[@]}") || [[ -z $rec ]] || ! jq -e . >/dev/null 2>&1 <<<"$rec"; then
+    echo "morpher-agent-usage-update: $2 collector failed" >&2
+    return 1
+  fi
+  tmp=$(mktemp "$dir/.$2.XXXXXX")
+  printf '%s\n' "$rec" >"$tmp"
+  mv "$tmp" "$dir/$2.json"
+}
+
+pids=()
+here=$(dirname "$(readlink -f "$0")")
+for collector in "$here"/morpher-agent-usage-*; do
+  id=${collector##*/morpher-agent-usage-}
+  [[ -x $collector && $id != update && -z ${skip[$id]} ]] || continue
+  if ((${#only[@]})) && [[ " ${only[*]} " != *" $id "* ]]; then continue; fi
+  collect "$collector" "$id" &
+  pids+=($!)
+done
+
+status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=1
+done
+exit $status

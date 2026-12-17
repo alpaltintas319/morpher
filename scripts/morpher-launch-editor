@@ -1,0 +1,15 @@
+#!/bin/bash
+# morpher:summary=Open files in the default editor (terminal editors get a terminal unless --inline)
+# morpher:args=[--inline] [file...]
+inline=0
+[[ ${1:-} == --inline ]] && { inline=1; shift; }
+editor=nvim
+[[ -f ~/.local/state/morpher/defaults/editor ]] && read -r editor <~/.local/state/morpher/defaults/editor
+[[ $editor == sublime_text ]] && editor=subl
+command -v "$editor" &>/dev/null || editor=nvim
+case ${editor##*/} in
+  nvim | vim | nano | micro | hx | helix | fresh)
+    (( inline )) && exec "$editor" -- "$@"
+    exec morpher-launch-tui "$editor" -- "$@" ;;
+  *) exec setsid uwsm-app -- "$editor" -- "$@" ;;
+esac

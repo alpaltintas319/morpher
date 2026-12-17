@@ -1,0 +1,36 @@
+# Morpher's bash setup, sourced from ~/.bashrc
+export EDITOR="${EDITOR:-morpher-launch-editor --inline}"
+export SUDO_EDITOR="$EDITOR"
+export BROWSER="${BROWSER:-morpher-launch-browser}"
+export BAT_THEME=ansi
+export MANROFFOPT="-c"
+export MANPAGER="sh -c 'col -bx | bat -l man -p'"
+
+if [[ -z ${LANG:-} ]]; then
+  [[ -r /etc/locale.conf ]] && . /etc/locale.conf
+  export LANG="${LANG:-C.UTF-8}"
+fi
+
+for dir in "$HOME/.local/share/mise/shims" "$HOME/.local/bin"; do
+  [[ :$PATH: == *":$dir:"* ]] || PATH="${PATH:+$PATH:}$dir"
+done
+unset dir
+export PATH
+
+shopt -s histappend
+HISTCONTROL=ignoreboth
+HISTSIZE=32768
+HISTFILESIZE=$HISTSIZE
+set +h
+
+if [[ ! -v BASH_COMPLETION_VERSINFO && -f /usr/share/bash-completion/bash_completion ]]; then
+  source /usr/share/bash-completion/bash_completion
+fi
+
+command -v mise &>/dev/null && eval "$(mise activate bash)"
+[[ $- == *i* && ${TERM:-} != dumb ]] && command -v starship &>/dev/null && eval "$(starship init bash --print-full-init)"
+command -v zoxide &>/dev/null && eval "$(zoxide init bash)"
+[[ -f /usr/share/fzf/key-bindings.bash ]] && command -v fzf &>/dev/null && source /usr/share/fzf/key-bindings.bash
+
+source "${MORPHER_PATH:-$HOME/.config/morpher}/settings/apps/bash/aliases"
+[[ $- == *i* ]] && bind -f "${MORPHER_PATH:-$HOME/.config/morpher}/settings/apps/bash/inputrc"

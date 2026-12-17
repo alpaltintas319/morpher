@@ -1,0 +1,110 @@
+#!/bin/bash
+# morpher:summary=Send a Morpher desktop notification
+# morpher:args=[--app-name <app-name>] [-g <glyph>] [-u <low|normal|critical>] [-i <icon>] [-t <ms>] [-r <id>] [-p] [--transient] [--image <path-or-uri>] <headline> [description] [--exec <program> [args...] | --action <label> <program> [words...]... [--with <args...>]]
+# morpher:examples=morpher notification send "Reminder" "5 minutes are up" -g 󰢌
+# Calls the Notify D-Bus method directly with busctl (never notify-send), so a
+# headline or body is always one typed string and can't turn into an option or
+# hint. Click commands are argv arrays: --exec takes the rest of the line as
+# separate words (never re-split), --action words end at the next --action/
+# --with/--exec, and --with (rest of the line, for untrusted data) is appended
+# to every action.
+set -euo pipefail
+usage() {
+  echo "Usage: morpher-notification-send [--app-name <app-name>] [-g <glyph>] [-u <low|normal|critical>] [-i <icon>] [-t <ms>] [-r <id>] [-p] [--transient] [--image <path-or-uri>] <headline> [description] [--exec <program> [args...] | --action <label> <program> [words...]... [--with <args...>]]" >&2
+}
+die() { printf '%s\n' "$@" >&2; exit 1; }
+json_argv() { printf '%s\0' "$@" | jq -Rsc 'split("\u0000")[:-1]'; }   # NUL-safe, keeps "--" and newlines
+glyph= urgency=low app_name=morpher-action app_icon= image= timeout=-1 replaces=0 print_id=0 transient=0
+exec_set=0 exec_args=() labels=() words_json=() with_args=() used=0
+
+# one known option at "$@" (also --opt=value): sets $used to the words taken;
+# 1 = not an option of ours
+option() {
+  local opt=$1 val=${2-} n=2
+  [[ $1 == --?*=* ]] && { opt=${1%%=*}; val=${1#*=}; n=1; }
+  case $1 in   # flags: only the bare word (--transient=false is not one)
+    -p | --print-id) print_id=1; used=1; return 0 ;;
+    --transient) transient=1; used=1; return 0 ;;
+  esac
+  case $opt in
+    -g | --glyph | -u | --urgency | --app-name | -i | --icon | --image | -r | --replace-id | -t | --expire-time) ;;
+    *) return 1 ;;
+  esac
+  (( n == 2 && $# < 2 )) && die "Missing value for $opt"
+  case $opt in
+    -g | --glyph) glyph=$val ;;
+    -u | --urgency) urgency=$val ;;
+    --app-name) app_name=$val ;;
+    -i | --icon) app_icon=$val ;;
+    --image) image=$val ;;
+    -r | --replace-id) [[ $val =~ ^[0-9]+$ ]] || die "Invalid $opt value (numeric id expected): $val"; replaces=$val ;;
+    -t | --expire-time) [[ $val =~ ^-?[0-9]+$ ]] || die "Invalid $opt value (milliseconds expected): $val"; timeout=$val ;;
+  esac
+  used=$n
+}
+while (( $# )) && option "$@"; do shift "$used"; done
+(( $# )) || { usage; exit 1; }
+headline=$1; shift
+# the next word is the description even if it starts with a dash ("-50% off"),
+# unless it is one of our own flags
+description=
+if (( $# )); then
+  case $1 in
+    -g | --glyph | -u | --urgency | --app-name | -i | --icon | -t | --expire-time | --image | -r | --replace-id | -p | --print-id | --transient | --exec | --action) ;;
+    --glyph=* | --urgency=* | --app-name=* | --icon=* | --expire-time=* | --image=* | --replace-id=*) ;;
+    *) description=$1; shift ;;
+  esac
+fi
+while (( $# )); do
+  case $1 in
+    --exec) shift; exec_args=("$@"); exec_set=1; break ;;
+    --with) shift; with_args=("$@"); break ;;
+    --action)
+      shift
+      (( $# >= 2 )) && [[ -n $1 && -n $2 ]] || die "--action needs a label and a command: --action <label> <program> [words...]"
+      label=$1; shift
+      words=()
+      while (( $# )) && [[ $1 != --action && $1 != --with && $1 != --exec ]]; do words+=("$1"); shift; done
+      (( ${#words[@]} == 1 )) && [[ ${words[0]} == *[[:space:]]* ]] &&
+        die "--action takes the command as separate words, not one quoted string." "Write:  --action \"$label\" ${words[0]}"
+      labels+=("$label"); words_json+=("$(json_argv "${words[@]}")") ;;
+    *)
+      if option "$@"; then shift "$used"; else echo "Unknown option: $1" >&2; usage; exit 1; fi ;;
+  esac
+done
+case $urgency in
+  low) hints=(urgency y 0) ;;
+  normal) hints=(urgency y 1) ;;
+  critical) hints=(urgency y 2) ;;
+  *) die "Unknown urgency: $urgency (use low, normal, or critical)" ;;
+esac
+[[ -n $glyph ]] && hints+=(morpher-glyph s "$glyph")
+[[ -n $image ]] && hints+=(image-path s "$image")
+(( transient )) && hints+=(transient b true)   # not restored after a restart, not kept in history
+if (( exec_set )); then
+  (( ${#exec_args[@]} )) && [[ -n ${exec_args[0]} ]] || die "--exec needs a command: --exec <program> [args...]"
+  # one word with a space = a whole command in quotes; splitting it would be the injection we avoid
+  (( ${#exec_args[@]} == 1 )) && [[ ${exec_args[0]} == *[[:space:]]* ]] &&
+    die "--exec takes the command as separate words, not one quoted string." "Write:  --exec ${exec_args[0]}"
+  hints+=(morpher-exec-argv s "$(json_argv "${exec_args[@]}")")
+fi
+if (( ${#labels[@]} )); then
+  (( exec_set )) && die "--exec and --action cannot be combined: the card click runs the first action."
+  (( ${#labels[@]} <= 3 )) || die "A notification takes at most 3 actions."
+  with_json='[]'; (( ${#with_args[@]} )) && with_json=$(json_argv "${with_args[@]}")
+  actions=$(for i in "${!labels[@]}"; do
+    jq -nc --arg label "${labels[i]}" --argjson words "${words_json[i]}" --argjson with "$with_json" '{label: $label, argv: ($words + $with)}'
+  done | jq -sc .)
+  hints+=(morpher-actions s "$actions" morpher-exec-argv s "$(jq -c '.[0].argv' <<<"$actions")")   # card click = first action
+elif (( ${#with_args[@]} )); then
+  die "--with gives arguments to --action; it needs at least one --action before it."
+fi
+# Notify(susssasa{sv}i): app, replaces id, icon, summary, body, no actions, hints, timeout
+notify=(busctl --user -- call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify susssasa{sv}i
+  "$app_name" "$replaces" "$app_icon" "$headline" "$description" 0 $(( ${#hints[@]} / 3 )) "${hints[@]}" "$timeout")
+if (( print_id )); then
+  out=$("${notify[@]}")
+  echo "${out##* }"   # busctl prints "u <id>"
+else
+  "${notify[@]}" >/dev/null
+fi

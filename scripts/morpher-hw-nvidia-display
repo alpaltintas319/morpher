@@ -1,0 +1,9 @@
+#!/bin/bash
+# morpher:summary=Succeed unless another GPU drives the screen at boot (fails on hybrid laptops using the iGPU)
+shopt -s nullglob
+for dev in /sys/bus/pci/devices/*; do
+  [[ $(<"$dev/class") == 0x03* && $(cat "$dev/boot_vga" 2>/dev/null) == 1 ]] || continue
+  [[ $(<"$dev/vendor") == 0x10de ]] && exit 0
+  other=1
+done
+(( ! other ))

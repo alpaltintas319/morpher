@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Succeed when a Morpher feature flag is on
+[[ -f ~/.local/state/morpher/toggles/$1 ]]

@@ -1,0 +1,16 @@
+#!/bin/bash
+# morpher:summary=Print the display panel's state for the shell
+# morpher:group=monitor
+# Lines: brightness, internal monitor, external monitor, internal-if-on,
+# mirrored monitor, focused monitor, scaling, then all monitors as JSON.
+monitors=$(morpher-compositor monitors all)
+focused=$(jq -r '[.[] | select(.focused)][0].name // ""' <<<"$monitors")
+{ morpher-brightness-display --monitor "$focused" 2>/dev/null; echo; } | head -n 1
+jq -r 'def internal: test("^(eDP|LVDS|DSI)-");
+  ([.[] | select(.name | internal)][0].name // ""),
+  ([.[] | select(.name | internal | not)][0].name // ""),
+  ([.[] | select((.name | internal) and .disabled != true)][0].name // ""),
+  ([.[] | select(.mirrorOf != "none") | if (.name | internal) then .mirrorOf else .name end][0] // "")' <<<"$monitors"
+echo "$focused"
+morpher-hyprland-monitor-scaling 2>/dev/null || echo
+jq -c '[.[] | {name, enabled: (.disabled != true), focused: (.focused == true), width, height}]' <<<"$monitors"

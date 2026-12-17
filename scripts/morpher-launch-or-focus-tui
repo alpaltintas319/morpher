@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Focus a terminal app's window, or start it in a terminal
+# morpher:args=[--app-id=<id>] <command> [args...]
+[[ ${1:-} == --app-id=* ]] && id=${1#--app-id=} || id=org.morpher.$(basename "$1")
+exec morpher-launch-or-focus "$id" "morpher-launch-tui $*"

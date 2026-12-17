@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Reload the Hyprland config (also from outside the session, e.g. ssh)
+# no Hyprland running is fine: it reads the config when it starts
+if [[ -n $HYPRLAND_INSTANCE_SIGNATURE ]]; then hyprctl reload &>/dev/null; else hyprctl --instance 0 reload &>/dev/null; fi
+exit 0

@@ -1,0 +1,44 @@
+#!/bin/bash
+# morpher:summary=Show or set the default coding agent, then start it
+# morpher:args=[--install] [claude|codex|agy|opencode|pi|...]
+# --install: started right after installing, so it runs in the same terminal
+inline=0
+[[ ${1:-} == --install ]] && { inline=1; shift; }
+file=~/.config/morpher/settings/default-agent
+if (( $# == 0 )); then
+  agent=
+  [[ -f $file ]] && read -r agent <"$file"
+  [[ -n $agent ]] && echo "$agent"
+  exit 0
+fi
+case $1 in
+  pi) agent=pi name=Pi ;;
+  omp | oh-my-pi) agent=omp name="Oh My Pi" ;;
+  opencode | open-code) agent=opencode name=OpenCode ;;
+  ori | openrouter) agent=ori name=Ori ;;
+  claude | claude-code) agent=claude name="Claude Code" ;;
+  codex) agent=codex name=Codex ;;
+  crush) agent=crush name=Crush ;;
+  grok) agent=grok name=Grok ;;
+  openclaw) agent=openclaw name=OpenClaw ;;
+  agy | antigravity | antigravity-cli | gemini | gemini-cli) agent=agy name=Antigravity ;;
+  hermes) agent=hermes name=Hermes ;;
+  copilot | github-copilot) agent=copilot name="GitHub Copilot" ;;
+  muse | muse-code | musecode) agent=muse name="Muse Code" ;;
+  cursor | cursor-agent) agent=cursor-agent name="Cursor CLI" ;;
+  kimi | kimi-code) agent=kimi name=Kimi ;;
+  qwen | qwen-code) agent=qwen name="Qwen Code" ;;
+  dsh | deepseek | deepseek-harness) agent=dsh name="DeepSeek Harness" ;;
+  mcode | minimax-code | minimax) agent=mcode name="MiniMax Code" ;;
+  kiro-cli | kiro) agent=kiro-cli name="Kiro CLI" ;;
+  freebuff) agent=freebuff name=Freebuff ;;
+  kilo | kilocode | kilo-code) agent=kilo name=Kilo ;;
+  devin | devin-cli) agent=devin name="Devin CLI" ;;
+  amp | ampcode) agent=amp name=Amp ;;
+  commandcode | command-code | cmdc) agent=commandcode name="Command Code" ;;
+  *) echo "Usage: morpher-default-agent <pi|omp|opencode|ori|claude|codex|grok|openclaw|agy|hermes|copilot|crush|cursor-agent|muse|kimi|qwen|dsh|mcode|kiro-cli|freebuff|kilo|devin|amp|commandcode>"; exit 1 ;;
+esac
+command -v "$agent" &>/dev/null || { echo "$name is not installed; install it first, then set it as the default agent" >&2; exit 1; }
+mkdir -p "${file%/*}" && echo "$agent" >"$file"
+(( inline )) && { printf '\033[2J\033[3J\033[H'; exec morpher-agent --inline; }
+exec morpher-agent

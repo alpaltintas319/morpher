@@ -1,0 +1,11 @@
+#!/bin/bash
+# morpher:summary=Turn a Morpher feature flag on or off
+# morpher:args=<flag> [toggle|on|off]
+[[ -n $1 ]] || { echo "usage: morpher-toggle <flag> [toggle|on|off]" >&2; exit 1; }
+flag=~/.local/state/morpher/toggles/$1
+case ${2:-toggle} in
+  on) mkdir -p "${flag%/*}" && touch "$flag" ;;
+  off) rm -f "$flag" ;;
+  toggle) if [[ -f $flag ]]; then rm -f "$flag"; else mkdir -p "${flag%/*}" && touch "$flag"; fi ;;
+  *) echo "usage: morpher-toggle <flag> [toggle|on|off]" >&2; exit 1 ;;
+esac

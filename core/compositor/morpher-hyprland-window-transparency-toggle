@@ -1,0 +1,12 @@
+#!/bin/bash
+# morpher:summary=Toggle transparency for the focused window
+address=$(hyprctl activewindow -j | jq -r '.address // empty')
+[[ -n $address ]] || exit 0
+w="address:$address"
+if [[ $(hyprctl getprop "$w" opacity) == 1 && $(hyprctl getprop "$w" opacity_inactive) == 1 ]]; then
+  # fully opaque by rule: give it the transparent tag
+  hyprctl dispatch "hl.dsp.window.tag({ window = \"$w\", tag = \"+transparent\" })" || exit
+  hyprctl dispatch "hl.dsp.window.set_prop({ window = \"$w\", prop = \"opaque\", value = \"false\" })"
+else
+  hyprctl dispatch "hl.dsp.window.set_prop({ window = \"$w\", prop = \"opaque\", value = \"toggle\" })"
+fi

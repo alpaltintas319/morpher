@@ -1,0 +1,26 @@
+#!/bin/bash
+# morpher:summary=Pop the focused window out (floating, pinned, on top), or put it back
+# morpher:args=[width height x y]
+width=${1:-1300} height=${2:-900} x=${3:-} y=${4:-}
+active=$(hyprctl activewindow -j)
+address=$(jq -r .address <<<"$active")
+w="address:$address"
+# Lua dispatcher first, the classic one as fallback
+dispatch() { local lua=$1; shift; hyprctl dispatch "$lua" &>/dev/null || hyprctl dispatch "$@" >/dev/null; }
+if [[ $(jq .pinned <<<"$active") == true ]]; then
+  dispatch "hl.dsp.window.pin({ window = \"$w\" })" pin "$w"
+  dispatch "hl.dsp.window.float({ window = \"$w\", action = \"toggle\" })" togglefloating "$w"
+  dispatch "hl.dsp.window.tag({ window = \"$w\", tag = \"-pop\" })" tagwindow -pop "$w"
+elif [[ -n $address ]]; then
+  dispatch "hl.dsp.window.float({ window = \"$w\", action = \"toggle\" })" togglefloating "$w"
+  dispatch "hl.dsp.window.resize({ window = \"$w\", x = $width, y = $height })" resizeactive exact "$width" "$height" "$w"
+  if [[ -n $x && -n $y ]]; then
+    dispatch "hl.dsp.window.move({ window = \"$w\", x = $x, y = $y })" moveactive "$x" "$y" "$w"
+  else
+    dispatch "hl.dsp.window.center({ window = \"$w\" })" centerwindow "$w"
+  fi
+  dispatch "hl.dsp.window.pin({ window = \"$w\" })" pin "$w"
+  dispatch "hl.dsp.window.alter_zorder({ window = \"$w\", mode = \"top\" })" alterzorder top "$w"
+  dispatch "hl.dsp.window.tag({ window = \"$w\", tag = \"+pop\" })" tagwindow +pop "$w"
+fi
+exit 0

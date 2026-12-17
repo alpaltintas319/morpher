@@ -1,0 +1,6 @@
+#!/bin/bash
+# morpher:summary=Succeed when a turned-on monitor has no mode yet (0x0); exit 2 when Hyprland can't be asked
+monitors=$(hyprctl monitors all -j 2>/dev/null) || exit 2
+answer=$(jq 'if any(.[]; .disabled != true and (.width == 0 or .height == 0)) then 0 else 1 end' <<<"$monitors" 2>/dev/null)
+[[ $answer == 0 || $answer == 1 ]] || exit 2
+exit "$answer"

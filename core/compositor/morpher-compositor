@@ -1,0 +1,92 @@
+#!/bin/bash
+# morpher:summary=Ask the compositor (Hyprland) something, or tell it to do something
+# morpher:args=<command> [args...]
+# The only script that talks to Hyprland; others call this. Another compositor = rewrite this file.
+
+set -o pipefail
+here=$(dirname "$(readlink -f "$0")")
+cmd=${1:-}
+shift || true
+
+case $cmd in
+  look) # window rounding, outer gap (px) and animations as JSON
+    r=$(hyprctl -j getoption decoration:rounding) || exit 1
+    g=$(hyprctl -j getoption general:gaps_out) || exit 1
+    a=$(hyprctl -j getoption animations:enabled) || exit 1
+    jq -n --argjson r "$r" --argjson g "$g" --argjson a "$a" '{
+      rounding: ($r.int // 0),
+      gapsOut: (($g.css // "" | [scan("-?[0-9]+(?:\\.[0-9]+)?")] | first | tonumber?) // $g.int // 10),
+      animations: ($a.bool // (($a.int // 1) != 0))
+    }'
+    ;;
+  option) hyprctl -j getoption "$1" ;;
+  keyboards) # [{name, layout, active_layout_index, active_keymap}]
+    hyprctl -j devices | jq -c '[.keyboards[] | {name, layout, active_layout_index, active_keymap}]' ;;
+  switch-layout) # <index> <keyboard>...
+    i=$1; shift
+    for kb; do hyprctl switchxkblayout "$kb" "$i" >/dev/null; done ;;
+  night-get) hyprctl hyprsunset temperature ;;
+  night-set) # <kelvin> [neutral]
+    pgrep -x hyprsunset >/dev/null || { setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 1; }
+    hyprctl hyprsunset temperature "$1" >/dev/null || exit 1
+    [[ ${2:-} == neutral ]] && hyprctl hyprsunset identity >/dev/null
+    exit 0 ;;
+  bind-pass) # <key> <command>: runs the command, the key still reaches the app
+    key=${1//\"/} run=${2//\\/\\\\}; run=${run//\"/\\\"}
+    hyprctl eval "hl.bind(\"$key\", hl.dsp.exec_cmd(\"$run\"), { non_consuming = true })" >/dev/null ;;
+  unbind) hyprctl eval "hl.unbind(\"${1//\"/}\")" >/dev/null ;;
+  focus-workspace) # <n>
+    [[ $1 =~ ^-?[0-9]+$ ]] || exit 2
+    hyprctl dispatch "hl.dsp.focus({ workspace = \"$1\" })" >/dev/null ;;
+  focus-window) # <0xaddress | class:name>; exit 1 if there is no such window
+    spec=$1
+    if [[ $spec == class:* ]]; then
+      spec=$(hyprctl clients -j | jq -r --arg c "${spec#class:}" '[.[] | select((.class | ascii_downcase) == $c)] | sort_by(.focusHistoryID) | .[0].address // empty')
+    fi
+    [[ $spec =~ ^0x[0-9a-f]+$ ]] && hyprctl clients -j | jq -e --arg a "$spec" 'any(.[]; .address == $a)' >/dev/null || exit 1
+    hyprctl dispatch "hl.dsp.focus({ window = \"address:$spec\" })" >/dev/null ;;
+  startup-cursor-restore)
+    hyprctl eval "if morpher_startup_cursor_restore then morpher_startup_cursor_restore() end" >/dev/null ;;
+  # ---- questions (JSON in Hyprland's shape; another compositor prints the same fields)
+  monitors) if [[ ${1:-} == all ]]; then hyprctl monitors all -j; else hyprctl monitors -j; fi ;;
+  windows) hyprctl clients -j ;;
+  active-window) hyprctl activewindow -j ;;
+  layers) hyprctl layers -j ;; # shell surfaces per monitor, with namespace and size
+  devices) hyprctl devices -j ;;
+  cursor-pos) hyprctl cursorpos ;; # "x, y"
+  animations) [[ $(hyprctl -j getoption animations:enabled 2>/dev/null | jq -r '.bool // (.int != 0)' 2>/dev/null) == false ]] && echo false || echo true ;;
+  ready) hyprctl -j monitors >/dev/null 2>&1 ;;
+  events) exec socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" ;; # "name>>data" lines
+  env) echo HYPRLAND_INSTANCE_SIGNATURE ;; # what a command needs from the session to reach the compositor
+  session-id) echo "${HYPRLAND_INSTANCE_SIGNATURE:-}" ;;
+  attach) # from outside the session (ssh): print the export that reaches the newest compositor
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && exit 0
+    hypr=$(find "${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
+    [[ -n $hypr ]] && printf 'export HYPRLAND_INSTANCE_SIGNATURE=%q\n' "${hypr##*/}"
+    exit 0 ;;
+
+  # ---- actions
+  exec) hyprctl dispatch "hl.dsp.exec_cmd($(printf '%s' "$1" | jq -Rs .))" >/dev/null ;;
+  exec-on-workspace) # <workspace> <command line>
+    hyprctl dispatch "hl.dsp.exec_cmd([[[workspace $1] $2]])" >/dev/null 2>&1 ||
+      hyprctl dispatch exec -- "[workspace $1]" bash -lc "$2" >/dev/null ;;
+  focus-monitor) hyprctl dispatch "hl.dsp.focus({ monitor = \"$1\" })" >/dev/null 2>&1 || hyprctl dispatch focusmonitor "$1" >/dev/null ;;
+  cursor-move) hyprctl eval "hl.dispatch(hl.dsp.cursor.move({ x = $1, y = $2 }))" >/dev/null ;;
+  cursor-hidden) # on|off
+    v=false; [[ $1 == on ]] && v=true
+    hyprctl eval "hl.config({ cursor = { invisible = $v } })" &>/dev/null || hyprctl keyword cursor:invisible $v &>/dev/null ;;
+  dpms) # on|off
+    if [[ $1 == off ]]; then hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })' &>/dev/null
+    else hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' &>/dev/null; fi ;;
+  device-enabled) # <name> true|false
+    name=${1//\\/\\\\}; name=${name//\"/\\\"}
+    hyprctl eval "hl.device({ name = \"$name\", enabled = $2 })" >/dev/null ;;
+  freeze) exec hyprpicker -r -z ;; # hold the screen still until killed
+  pick-color) pkill hyprpicker || hyprpicker -a ;; # pick a color on screen and copy it
+  reload) if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then hyprctl reload &>/dev/null; else hyprctl --instance 0 reload &>/dev/null; fi ;;
+  focus-app) exec "$here/morpher-hyprland-focus-app" "$@" ;;
+  scaling) exec "$here/morpher-hyprland-monitor-scaling" "$@" ;;
+  monitor-enabled) exec "$here/morpher-monitor-toggle" "$@" ;; # <output> on|off
+  monitor-mirror) exec "$here/morpher-monitor-mirror" "$@" ;;  # <external> <internal>|off
+  *) echo "morpher-compositor: unknown command '$cmd'" >&2; exit 2 ;;
+esac

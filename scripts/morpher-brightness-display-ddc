@@ -1,0 +1,78 @@
+#!/bin/bash
+# morpher:summary=Show or set an external monitor's brightness over DDC/CI
+# morpher:args=<monitor> [<n>%|+<n>%|<n>%-]
+# ddcutil is slow, so the monitor's I2C bus and brightness range are cached
+# per monitor in $XDG_RUNTIME_DIR: "<bus> <max> <time>", or "unavailable <time>"
+# for a monitor without DDC (asked again after 60 s).
+monitor=$1 step=$2
+[[ -n $monitor ]] || exit 1
+cache=${XDG_RUNTIME_DIR:-/tmp}/morpher-brightness-display-ddc/${monitor//[^[:alnum:]_.-]/_}.bus
+mkdir -p "${cache%/*}" 2>/dev/null
+
+mark_unavailable() { echo "unavailable $(date +%s)" >"$cache" 2>/dev/null; }
+
+bus() {
+  local bus= stamp=
+  read -r bus stamp _ 2>/dev/null <"$cache"
+  if [[ $bus == unavailable ]]; then
+    [[ $stamp =~ ^[0-9]+$ ]] && (( $(date +%s) - stamp < 60 )) && return 1
+    bus=
+  fi
+  if [[ ! $bus =~ ^[0-9]+$ ]]; then
+    bus=$(ddcutil --skip-ddc-checks detect --brief 2>/dev/null | awk -v want="$monitor" '
+      /I2C bus:/ { bus = $NF; sub(/^.*\/i2c-/, "", bus) }
+      /DRM connector:/ { c = $NF; sub(/^card[0-9]+-/, "", c); if (c == want && bus != "") { print bus; exit } bus = "" }')
+    [[ $bus =~ ^[0-9]+$ ]] || { mark_unavailable; return 1; }
+    echo "$bus" >"$cache" 2>/dev/null
+  fi
+  echo "$bus"
+}
+
+# prints "<bus> <current> <max>" and refreshes the cached range
+read_brightness() {
+  local bus values had_range
+  read -r _ had_range _ 2>/dev/null <"$cache"
+  bus=$(bus) || return 1
+  values=$(ddcutil --bus "$bus" --skip-ddc-checks getvcp 10 --brief 2>/dev/null |
+    awk '$1 == "VCP" && toupper($2) == "10" && $3 == "C" && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ && $5 > 0 { print $4, $5; ok = 1; exit } END { exit !ok }') || {
+    # it answered before: just forget the bus; never did: mark it
+    [[ $had_range =~ ^[0-9]+$ ]] && rm -f "$cache" || mark_unavailable
+    return 1
+  }
+  echo "$bus ${values#* } $(date +%s)" >"$cache" 2>/dev/null
+  echo "$bus $values"
+}
+
+percent_of() { echo $(( ($1 * 100 + $2 / 2) / $2 )); }
+
+if [[ -z $step ]]; then
+  read -r bus now max < <(read_brightness) || exit 1
+  [[ -n $max ]] || exit 1
+  percent_of "$now" "$max"
+  exit
+fi
+
+if [[ $step =~ ^([0-9]+)%$ ]]; then
+  target=${BASH_REMATCH[1]}
+  # an absolute set can reuse a range read in the last 10 s
+  read -r bus max stamp 2>/dev/null <"$cache"
+  if ! [[ $bus =~ ^[0-9]+$ && $max =~ ^[0-9]+$ && $stamp =~ ^[0-9]+$ ]] || (( max == 0 || stamp > $(date +%s) || $(date +%s) - stamp >= 10 )); then
+    read -r bus now max < <(read_brightness) || exit 1
+  fi
+elif [[ $step =~ ^\+([0-9]+)%$ || $step =~ ^([0-9]+)%-$ ]]; then
+  amount=${BASH_REMATCH[1]}
+  read -r bus now max < <(read_brightness) || exit 1
+  [[ -n $max ]] || exit 1
+  percent=$(percent_of "$now" "$max")
+  if [[ $step == +* ]]; then
+    (( amount == 5 && percent < 5 )) && target=$(( percent + 1 )) || target=$(( percent + amount ))
+  else
+    (( amount == 5 && percent <= 5 )) && target=$(( percent - 1 )) || target=$(( percent - amount ))
+  fi
+else
+  exit 1
+fi
+(( target < 1 )) && target=1
+(( target > 100 )) && target=100
+ddcutil --bus "$bus" --skip-ddc-checks --noverify setvcp 10 $(( (target * max + 50) / 100 )) &>/dev/null || { rm -f "$cache"; exit 1; }
+echo "$target"

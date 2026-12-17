@@ -1,0 +1,7 @@
+#!/bin/bash
+# morpher:summary=Low-battery warning notification, then the battery-low hook
+# morpher:args=<percentage>
+# morpher:hidden=true
+(( $# == 1 )) || { echo "Usage: morpher-battery-low <percentage>" >&2; exit 1; }
+morpher-notification-send -g 󱐋 -u normal "Time to recharge!" "Battery is down to $1%" -i battery-caution -t 30000 || exit
+morpher-hook battery-low "$1"

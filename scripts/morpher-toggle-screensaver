@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Toggle the screensaver
+morpher-toggle screensaver-off
+morpher-toggle-enabled screensaver-off && state=disabled || state=enabled
+morpher-notification-send -g 󱄄 "Screensaver $state"

@@ -1,0 +1,188 @@
+{
+  // Morpher menu definition.
+  // JSONC is used for Neovim-friendly highlighting, comments, and trailing commas.
+  // IDs are object keys. Dotted IDs imply hierarchy: share.file belongs
+  // under share.
+  // Kind is inferred: action -> action, target -> link, otherwise submenu.
+  // Dotted IDs define the tree. provider:"name" points a submenu at one of
+  // the shell's providers (modules/panels/menu/MenuCard.qml);
+  // new provider names cannot be declared here.
+  // Optional fields:
+  //   aliases        alternate `morpher-menu summon <name>` routes; also searchable.
+  //                  Reserved for established names users already type; new entries
+  //                  should not normally add any.
+  //   iconFont       font family used for the icon glyph, when it differs from the menu font
+  //   title          header text shown when the submenu is open; defaults to label
+  //   when           shell condition; hide row when it fails
+  //   checked        shell condition; append ✓ when it succeeds
+  //   disabled       shell condition; when it succeeds the row stays listed but
+  //                  goes dim, takes a ✓ and can no longer be selected. Install
+  //                  rows use it so software already on the machine reads as
+  //                  installed instead of vanishing from the list.
+
+  // Root Menu
+  "apps": {"icon":"󰀻","label":"Apps","aliases":["app","applications"],"provider":"apps"},
+  "learn": {"icon":"󰧑","label":"Learn"},
+  "capture": {"icon":"","label":"Capture","aliases":["capture","screenshot","screenrecord","screen-record","screenrecording"]},
+  "share": {"icon":"","label":"Share","aliases":["share"]},
+  "tools": {"icon":"󱓞","label":"Tools","aliases":["tools"]},
+  "system": {"icon":"","label":"System","aliases":["power-menu"]},
+  "settings": {"icon":"","label":"Settings","aliases":["settings","setup"],"description":"Until the settings panel exists, its rows live here"},
+  "about": {"icon":"","label":"About","action":"morpher-launch-or-focus-tui --app-id=morpher.about morpher-about"},
+  "test": {"icon": "󰙨", "label": "Test Activities", "description": "Fake notch activities: pick one to turn it on, pick again to close it"},
+
+  // System
+  "system.screensaver": {"icon":"󱄄","label":"Screensaver","action":"morpher-launch-screensaver force"},
+  "system.lock": {"icon":"","label":"Lock","action":"morpher-system-lock"},
+  "system.suspend": {"icon":"󰒲","label":"Suspend","when":"! morpher-toggle-enabled suspend-off","action":"systemctl suspend"},
+  "system.hibernate": {"icon":"󰤁","label":"Hibernate","when":"morpher-hibernation-available","action":"systemctl hibernate"},
+  "system.logout": {"icon":"󰍃","label":"Logout","action":"morpher-system logout"},
+  "system.reboot": {"icon":"󰜉","label":"Reboot","action":"morpher-system reboot"},
+  "system.shutdown": {"icon":"󰐥","label":"Shutdown","action":"morpher-system shutdown"},
+
+  // Learn
+  "learn.keybindings": {"icon":"","label":"Keybindings","action":"morpher-menu-keybindings"},
+  "learn.hyprland": {"icon":"","label":"Hyprland","action":"morpher-launch-webapp 'https://wiki.hypr.land/'"},
+  "learn.arch": {"icon":"󰣇","label":"Arch","action":"morpher-launch-webapp 'https://wiki.archlinux.org/title/Main_page'"},
+  "learn.neovim": {"icon":"","label":"Neovim","action":"morpher-launch-webapp 'https://www.lazyvim.org/keymaps'"},
+  "learn.bash": {"icon":"󱆃","label":"Bash","action":"morpher-launch-webapp 'https://devhints.io/bash'"},
+  "learn.herdr-keybindings": {"icon":"","label":"Herdr","action":"morpher-menu-herdr-keybindings"},
+
+  // Capture
+  "capture.screenshot": {"icon":"","label":"Screenshot","action":"morpher-capture-screenshot"},
+  "capture.screenrecord.stop": {"icon":"","label":"Stop Screenrecording","when":"morpher-capture-screenrecording --status","action":"morpher-capture-screenrecording --stop-recording"},
+  "capture.screenrecord": {"icon":"","label":"Screenrecord"},
+  "capture.text": {"icon":"󰴑","label":"Text","action":"morpher-capture-text"},
+  "capture.qr": {"icon":"󰐲","label":"QR Code","action":"morpher-capture-qr"},
+  "capture.color": {"icon":"󰃉","label":"Color","action":"morpher-compositor pick-color"},
+  "capture.screenrecord.no-audio": {"icon":"","label":"With no audio","action":"morpher-capture-screenrecording"},
+  "capture.screenrecord.desktop-audio": {"icon":"","label":"With desktop audio","action":"morpher-capture-screenrecording --with-desktop-audio"},
+  "capture.screenrecord.microphone": {"icon":"","label":"With desktop + microphone audio","action":"morpher-capture-screenrecording --with-desktop-audio --with-microphone-audio"},
+
+  // Share
+  "share.clipboard": {"icon":"","label":"Clipboard","action":"morpher-menu-share clipboard"},
+  "share.file": {"icon":"","label":"File","action":"morpher-menu-share file"},
+  "share.folder": {"icon":"","label":"Folder","action":"morpher-menu-share folder"},
+  "share.receive": {"icon":"󰥦","label":"Receive","action":"uwsm-app -- localsend"},
+
+  // Tools
+  "tools.emoji": {"icon":"","label":"Emoji","aliases":["emoji","emojis"],"action":"morpher-menu-emoji"},
+  "tools.clipboard-history": {"icon":"󰅇","label":"Clipboard History","action":"morpher-shell shell summon core.clipboard"},
+  "tools.shelf": {"icon":"󱊖","label":"Shelf","aliases":["shelf","drop"],"action":"morpher-shell -q activity.shelf toggle"},
+  "tools.reminder": {"icon":"󰢌","label":"Reminder","aliases":["reminder"]},
+  "tools.reminder.set": {"icon":"󰢌","label":"Set one","aliases":["reminder-set","remind"],"action":"morpher-reminder -i"},
+  "tools.reminder.show": {"icon":"󰢌","label":"Show all","action":"morpher-reminder show"},
+  "tools.reminder.clear": {"icon":"󰢌","label":"Clear all","action":"morpher-reminder clear"},
+  "tools.speedtest": {"icon":"󰓅","label":"Speed Test","aliases":["speedtest","speed-test"]},
+  "tools.speedtest.network": {"icon":"󰓅","label":"Network","action":"morpher-shell shell summon core.speedtest"},
+  "tools.speedtest.disk": {"icon":"󰋊","label":"Disk","action":"morpher-shell shell summon core.disk-speedtest"},
+
+  // Settings (temporary submenu, grouped like the coming settings panel)
+  "settings.look": {"icon":"󰏘","label":"Look","aliases":["appearance","style","look"]},
+  "settings.island": {"icon":"󰗶","label":"Island","aliases":["island"]},
+  "settings.system": {"icon":"󰔎","label":"System","aliases":["toggle","toggles"]},
+  "settings.display": {"icon":"","label":"Displays & Input","aliases":["hardware","hw","display","displays"]},
+  "settings.connections": {"icon":"󰛳","label":"Connections","aliases":["network","connections"]},
+  "settings.apps": {"icon":"","label":"Default Apps","aliases":["default","defaults"]},
+  "settings.advanced": {"icon":"","label":"Advanced","aliases":["advanced"]},
+
+  // Settings > Look
+  "settings.look.theme": {"icon":"󰸌","label":"Theme","aliases":["theme","themes"],"action":"theme=$(morpher-theme-switcher); [[ -n $theme ]] && morpher-theme-set \"$theme\""},
+  "settings.look.background": {"icon":"","label":"Wallpaper","aliases":["background","wallpaper"],"action":"background=$(morpher-theme-bg-switcher); [[ -n $background ]] && morpher-theme-bg-set \"$background\""},
+  "settings.look.add-wallpaper": {"icon":"","label":"Add Wallpapers","action":"morpher-theme-bg-install"},
+  "settings.look.font": {"icon":"","label":"Font","provider":"fonts"},
+  "settings.look.gaps-on": {"icon":"","label":"Window Gaps On","when":"morpher-hyprland-toggle-enabled window-no-gaps","action":"morpher-hyprland-window-gaps-toggle"},
+  "settings.look.gaps-off": {"icon":"","label":"Window Gaps Off","when":"! morpher-hyprland-toggle-enabled window-no-gaps","action":"morpher-hyprland-window-gaps-toggle"},
+  "settings.look.animations-on": {"icon":"󰗘","label":"Animations On","when":"morpher-hyprland-toggle-enabled no-animations","action":"morpher-toggle-animations"},
+  "settings.look.animations-off": {"icon":"󰗘","label":"Animations Off","when":"! morpher-hyprland-toggle-enabled no-animations","action":"morpher-toggle-animations"},
+
+  // Settings > Island
+  "settings.island.vitals": {"icon":"󰗶","label":"System Vitals","aliases":["vitals"],"checked":"[[ $(morpher-shell activity.vitals on) == true ]]","action":"morpher-shell -q activity.vitals toggle"},
+
+  // Settings > System
+  "settings.system.idle-lock-on": {"icon":"","label":"Stay Awake","when":"[[ ! -f ~/.local/state/morpher/indicators/stay-awake ]]","action":"morpher-toggle-idle-stock"},
+  "settings.system.idle-lock-off": {"icon":"","label":"Allow Sleep","when":"[[ -f ~/.local/state/morpher/indicators/stay-awake ]]","action":"morpher-toggle-idle-stock"},
+  "settings.system.notifications-on": {"icon":"󰂛","label":"Notifications On","when":"[[ $(morpher-shell notifications isDnd) == on ]]","action":"morpher-toggle-notification-silencing"},
+  "settings.system.notifications-off": {"icon":"󰂛","label":"Silence Notifications","when":"[[ $(morpher-shell notifications isDnd) != on ]]","action":"morpher-toggle-notification-silencing"},
+  "settings.system.nightlight-on": {"icon":"󰔎","label":"Nightlight On","when":"[[ $(morpher-toggle-nightlight --status) != *'\"enabled\":true'* ]]","action":"morpher-toggle-nightlight"},
+  "settings.system.nightlight-off": {"icon":"󰔎","label":"Nightlight Off","when":"[[ $(morpher-toggle-nightlight --status) == *'\"enabled\":true'* ]]","action":"morpher-toggle-nightlight"},
+  "settings.system.screensaver-on": {"icon":"󱄄","label":"Screensaver On","when":"morpher-toggle-enabled screensaver-off","action":"morpher-toggle-screensaver"},
+  "settings.system.screensaver-off": {"icon":"󱄄","label":"Screensaver Off","when":"! morpher-toggle-enabled screensaver-off","action":"morpher-toggle-screensaver"},
+
+  // Settings > Displays & Input
+  "settings.display.laptop-display-on": {"icon":"󰛧","label":"Laptop Display On","when":"morpher-hw-laptop && morpher-hyprland-toggle-enabled internal-monitor-disable","action":"morpher-hyprland-monitor-internal toggle"},
+  "settings.display.laptop-display-off": {"icon":"󰛧","label":"Laptop Display Off","when":"morpher-hw-laptop && ! morpher-hyprland-toggle-enabled internal-monitor-disable","action":"morpher-hyprland-monitor-internal toggle"},
+  "settings.display.mirror-display-on": {"icon":"󰍹","label":"Display Mirroring On","when":"morpher-hw-laptop && ! morpher-hyprland-toggle-enabled internal-monitor-mirror","action":"morpher-hyprland-monitor-internal-mirror toggle"},
+  "settings.display.mirror-display-off": {"icon":"󰍹","label":"Display Mirroring Off","when":"morpher-hw-laptop && morpher-hyprland-toggle-enabled internal-monitor-mirror","action":"morpher-hyprland-monitor-internal-mirror toggle"},
+  "settings.display.touchpad-on": {"icon":"󰟸","label":"Enable Touchpad","when":"morpher-hw-touchpad && [[ -f ~/.local/state/morpher/toggles/hypr/touchpad-disabled-name ]]","action":"morpher-toggle-touchpad"},
+  "settings.display.touchpad-off": {"icon":"󰟸","label":"Disable Touchpad","when":"morpher-hw-touchpad && [[ ! -f ~/.local/state/morpher/toggles/hypr/touchpad-disabled-name ]]","action":"morpher-toggle-touchpad"},
+  "settings.display.monitors": {"icon":"󰍹","label":"Monitors Config","action":"morpher-launch-config-editor \"$HOME/.config/hypr/monitors.lua\""},
+  "settings.display.input": {"icon":"","label":"Keyboard & Mouse Config","when":"[[ -f ~/.config/hypr/input.lua ]]","action":"morpher-launch-config-editor \"$HOME/.config/hypr/input.lua\""},
+
+  // Settings > Connections
+  "settings.connections.dns": {"icon":"󰇖","label":"DNS","aliases":["dns"]},
+  "settings.connections.dns.dhcp": {"icon":"󰩟","label":"DHCP","checked":"[[ \"$(morpher-dns)\" == \"DHCP\" ]]","action":"morpher-dns DHCP"},
+  "settings.connections.dns.cloudflare": {"icon":"󰅟","label":"Cloudflare","checked":"[[ \"$(morpher-dns)\" == \"Cloudflare\" ]]","action":"morpher-dns Cloudflare"},
+  "settings.connections.dns.google": {"icon":"󰊭","label":"Google","checked":"[[ \"$(morpher-dns)\" == \"Google\" ]]","action":"morpher-dns Google"},
+  "settings.connections.dns.custom": {"icon":"","label":"Custom","checked":"[[ \"$(morpher-dns)\" == \"Custom\" ]]","action":"morpher-launch-floating-terminal-with-presentation 'morpher-dns Custom'"},
+  "settings.connections.qr": {"icon":"󰐲","label":"Share Wi-Fi","aliases":["wifi-qr"],"when":"morpher-network-wifi-connected","action":"morpher-shell shell summon core.wifiqr"},
+
+  // Settings > Default Apps
+  "settings.apps.agent": {"icon":"󰚩","label":"Agent","title":"Default Agent"},
+  "settings.apps.agent.agy": {"icon":"","iconFont":"morpher","label":"Antigravity","checked":"[[ \"$(morpher-default-agent)\" == \"agy\" ]]","action":"morpher-default-agent agy"},
+  "settings.apps.agent.claude": {"icon":"","iconFont":"morpher","label":"Claude","checked":"[[ \"$(morpher-default-agent)\" == \"claude\" ]]","action":"morpher-default-agent claude"},
+  "settings.apps.agent.codex": {"icon":"","iconFont":"morpher","label":"Codex","checked":"[[ \"$(morpher-default-agent)\" == \"codex\" ]]","action":"morpher-default-agent codex"},
+  "settings.apps.agent.kimi": {"icon":"","iconFont":"morpher","label":"Kimi","checked":"[[ \"$(morpher-default-agent)\" == \"kimi\" ]]","action":"morpher-default-agent kimi"},
+  "settings.apps.agent.pi": {"icon":"","iconFont":"morpher","label":"Pi","checked":"[[ \"$(morpher-default-agent)\" == \"pi\" ]]","action":"morpher-default-agent pi"},
+  "settings.apps.browser": {"icon":"","label":"Browser","title":"Default Browser"},
+  "settings.apps.browser.chromium": {"icon":"","label":"Chromium","checked":"[[ \"$(morpher-default-browser)\" == \"chromium\" ]]","action":"morpher-default-browser chromium"},
+  "settings.apps.browser.firefox": {"icon":"","label":"Firefox","checked":"[[ \"$(morpher-default-browser)\" == \"firefox\" ]]","action":"morpher-default-browser firefox"},
+  "settings.apps.terminal": {"icon":"","label":"Terminal","title":"Default Terminal"},
+  "settings.apps.terminal.ghostty": {"icon":"","label":"Ghostty","checked":"[[ \"$(morpher-default-terminal)\" == \"ghostty\" ]]","action":"morpher-default-terminal ghostty"},
+  "settings.apps.editor": {"icon":"","label":"Editor","title":"Default Editor"},
+  "settings.apps.editor.neovim": {"icon":"","label":"Neovim","checked":"[[ \"$(morpher-default-editor)\" == \"nvim\" ]]","action":"morpher-default-editor nvim"},
+  "settings.apps.editor.vim": {"icon":"","label":"Vim","checked":"[[ \"$(morpher-default-editor)\" == \"vim\" ]]","action":"morpher-default-editor vim"},
+
+  // Settings > Advanced
+  "settings.advanced.restart": {"icon":"","label":"Restart","aliases":["restart","refresh"]},
+  "settings.advanced.config": {"icon":"","label":"Config Files"},
+  "settings.advanced.update": {"icon":"󰚰","label":"System Update","action":"morpher-launch-floating-terminal-with-presentation yay -Syu"},
+  "settings.advanced.password": {"icon":"","label":"Password","action":"morpher-launch-floating-terminal-with-presentation passwd"},
+  "settings.advanced.restart.shell": {"icon":"󰍜","label":"Shell","action":"morpher-shell-restart"},
+  "settings.advanced.restart.audio": {"icon":"","label":"Audio","action":"morpher-launch-floating-terminal-with-presentation morpher-restart-audio"},
+  "settings.advanced.restart.wifi": {"icon":"󱚾","label":"Wi-Fi","action":"morpher-launch-floating-terminal-with-presentation morpher-restart-wifi"},
+  "settings.advanced.restart.bluetooth": {"icon":"󰂯","label":"Bluetooth","action":"morpher-launch-floating-terminal-with-presentation morpher-restart-bluetooth"},
+  "settings.advanced.restart.trackpad": {"icon":"󰟸","label":"Trackpad","action":"morpher-launch-floating-terminal-with-presentation morpher-restart-trackpad"},
+  "settings.advanced.restart.nightlight": {"icon":"","label":"Night Light","action":"morpher-restart-hyprsunset"},
+  "settings.advanced.config.hyprland": {"icon":"","label":"Hyprland","action":"morpher-launch-config-editor \"$HOME/.config/hypr/hyprland.lua\""},
+  "settings.advanced.config.keybindings": {"icon":"","label":"Keybindings","when":"[[ -f ~/.config/hypr/bindings.lua ]]","action":"morpher-launch-config-editor \"$HOME/.config/hypr/bindings.lua\""},
+  "settings.advanced.config.nightlight": {"icon":"","label":"Night Light","action":"morpher-launch-config-editor ~/.config/hypr/hyprsunset.conf && morpher-restart-hyprsunset"},
+
+  // Test activities: fake notch activities for testing;
+  // backend = morpher-test-activity. Rows with ✓ are on; pick again to close.
+  "test.music": {"icon": "󰎆", "label": "Music", "action": "morpher-test-activity music", "checked": "morpher-test-activity is music"},
+  "test.timer": {"icon": "󰔛", "label": "Timer (5 min)", "action": "morpher-test-activity timer", "checked": "morpher-test-activity is timer", "description": "Real reminder named Test activity"},
+  "test.timer-due": {"icon": "󰀠", "label": "Timer (fires in 1 min)", "action": "morpher-test-activity timer-due", "checked": "morpher-test-activity is timer", "description": "Pick again to close it"},
+  "test.mic": {"icon": "󰍬", "label": "Microphone in use", "action": "morpher-test-activity mic", "checked": "morpher-test-activity is mic"},
+  "test.cam": {"icon": "󰄀", "label": "Camera in use", "action": "morpher-test-activity cam", "checked": "morpher-test-activity is cam"},
+  "test.battery": {"icon": "󰁺", "label": "Low battery (15 %)", "action": "morpher-test-activity battery", "checked": "morpher-test-activity is battery"},
+  "test.rec": {"icon": "󰑋", "label": "Screen recording", "action": "morpher-test-activity rec", "checked": "morpher-test-activity is rec"},
+  "test.share": {"icon": "󰕧", "label": "Screen sharing (LIVE)", "action": "morpher-test-activity share", "checked": "morpher-test-activity is share"},
+  "test.phone": {"icon": "󰄜", "label": "Phone connected", "action": "morpher-test-activity phone", "checked": "morpher-test-activity is phone"},
+  "test.call": {"icon": "󰏲", "label": "Incoming call", "action": "morpher-test-activity call", "checked": "morpher-test-activity is call"},
+  "test.answer": {"icon": "󰏷", "label": "Answer the fake call", "action": "morpher-test-activity answer", "description": "After Incoming call"},
+  "test.missed": {"icon": "󰵂", "label": "Missed call", "action": "morpher-test-activity missed", "checked": "morpher-test-activity is missed"},
+  "test.charge": {"icon": "󰂄", "label": "Charger plugged (flash)", "action": "morpher-test-activity charge"},
+  "test.bt": {"icon": "󰂯", "label": "Bluetooth connected (flash)", "action": "morpher-test-activity bt"},
+  "test.btoff": {"icon": "󰂲", "label": "Bluetooth disconnected (flash)", "action": "morpher-test-activity btoff"},
+  "test.wifi": {"icon": "󰖩", "label": "Wi-Fi connected (flash)", "action": "morpher-test-activity wifi"},
+  "test.update": {"icon": "󰚰", "label": "System update", "action": "morpher-test-activity update", "checked": "morpher-test-activity is update"},
+  "test.update-fail": {"icon": "󰊠", "label": "System update fails", "action": "morpher-test-activity update-fail", "description": "The ghost comes; click Failed to close"},
+  "test.update-dl-fail": {"icon": "󰊠", "label": "System update download fails", "action": "morpher-test-activity update-dl-fail", "description": "The ghosts' last lap; click Failed to close"},
+  "test.job": {"icon": "󰇚", "label": "Long job (edge line)", "action": "morpher-test-activity job", "checked": "morpher-test-activity is job", "description": "Finishes after 16 s"},
+  "test.job-fail": {"icon": "󰅙", "label": "Long job fails", "action": "morpher-test-activity job-fail", "description": "Red until you click Failed"},
+  "test.job-busy": {"icon": "󰝲", "label": "Long job without %", "action": "morpher-test-activity job-busy"},
+  "test.vitals-hot": {"icon": "󰸁", "label": "CPU running hot (96°)", "action": "morpher-test-activity vitals-hot", "checked": "morpher-test-activity is vitals-hot", "description": "Shows up after 10 s"},
+  "test.shot": {"icon": "󰹑", "label": "Screenshot on the shelf", "action": "morpher-test-activity shot", "description": "Newest screenshot for 10 min; the file is not touched"},
+  "test.clear": {"icon": "󰅖", "label": "Close all test activities", "action": "morpher-test-activity clear"},
+}

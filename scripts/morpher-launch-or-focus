@@ -1,0 +1,10 @@
+#!/bin/bash
+# morpher:summary=Focus a window whose class matches, or run the launch command
+# morpher:args=<class-pattern> [launch-command]
+(( $# )) || { echo "usage: morpher-launch-or-focus <class-pattern> [launch-command]" >&2; exit 1; }
+address=$(morpher-compositor windows | jq -r --arg p "$1" '.[] | select(.class | test("\\b" + $p + "\\b"; "i")) | .address' | head -n1)
+if [[ -n $address ]]; then
+  morpher-compositor focus-window "$address"
+else
+  eval exec setsid ${2:-"uwsm-app -- $1"}
+fi

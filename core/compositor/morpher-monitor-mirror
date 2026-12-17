@@ -1,0 +1,66 @@
+#!/bin/bash
+# Toggles Hyprland output mirroring (e.g. TV duplicating the laptop panel)
+# for the Display panel (morpher-compositor monitor-mirror). Morpher's own monitor-scaling script
+# already had to move off `hyprctl keyword` to `hyprctl eval` because this
+# machine's Hyprland uses the Lua config parser, which rejects `keyword`
+# outright ("keyword can't work with non-legacy parsers. Use eval.") --
+# same reason this script uses `eval` instead of `keyword` too.
+#
+# Persists to monitors.lua (inside a marked block, one per output) so the
+# mirror survives a reload/reboot, then hyprctl reload applies it live --
+# confirmed live-working for exactly this eDP-1/HDMI-A-1 pair. Deliberately
+# does NOT touch Hyprland's `disabled` state (see morpher-monitor-toggle for
+# that) -- a monitor stuck in `disabled` after a fresh hotplug has been seen
+# to require a physical replug to recover in this environment, mirroring
+# doesn't carry that risk.
+#
+# Usage:
+#   morpher-monitor-mirror <external-output> <internal-output>   # turn mirror on
+#   morpher-monitor-mirror <external-output> off                 # turn mirror off
+
+usage() {
+  echo "Usage: morpher-monitor-mirror <external-output> <internal-output>|off" >&2
+  exit 1
+}
+
+external="${1:-}"
+target="${2:-}"
+[[ -n $external && -n $target ]] || usage
+
+# Only a plain connector name may pass through into the Lua eval string or
+# a sed pattern below -- a hostile name could otherwise inject Lua/sed code.
+for name in "$external" "$target"; do
+  [[ $name == "off" || $name =~ ^[A-Za-z0-9._-]+$ ]] || {
+    echo "Refusing unsafe monitor name: $name" >&2
+    exit 1
+  }
+done
+
+monitor_lua="$HOME/.config/hypr/monitors.lua"
+start_marker="-- MORPHER-MONITOR-OVERRIDE:${external} START"
+end_marker="-- MORPHER-MONITOR-OVERRIDE:${external} END"
+
+# Idempotent: drop any previous override block for this output before
+# (maybe) writing a new one, so re-running never duplicates lines.
+if [[ -f $monitor_lua ]]; then
+  sed -i "/^${start_marker//./\\.}\$/,/^${end_marker//./\\.}\$/d" "$monitor_lua"
+fi
+
+if [[ $target == "off" ]]; then
+  # No override left for $external once the block above is removed, so the
+  # generic wildcard rule in monitors.lua (output = "") picks it back up as
+  # a normal extended display on the next line below -- no eval needed.
+  :
+else
+  hyprctl eval "hl.monitor({ output = \"$external\", mirror = \"$target\" })" >/dev/null
+  if [[ -f $monitor_lua ]]; then
+    {
+      echo ""
+      echo "$start_marker"
+      echo "hl.monitor({ output = \"$external\", mirror = \"$target\" })"
+      echo "$end_marker"
+    } >>"$monitor_lua"
+  fi
+fi
+
+hyprctl reload >/dev/null

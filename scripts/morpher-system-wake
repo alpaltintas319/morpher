@@ -1,0 +1,10 @@
+#!/bin/bash
+# morpher:summary=Wake displays and restore brightness after idle
+# morpher:group=system
+# morpher:name=wake
+# morpher:examples=morpher system wake
+
+morpher-brightness-display on
+morpher-brightness-keyboard restore
+morpher-hyprland-monitor-clamshell >/dev/null 2>&1
+exit 0

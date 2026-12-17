@@ -1,0 +1,64 @@
+#!/bin/bash
+# morpher:summary=Apply the current theme color to Chromium, Chrome, Edge, and Brave
+# morpher:hidden=true
+# The colour goes in as a managed browser policy (color.json, written as root by
+# morpher-theme-set-browser-policy), then every running Chromium-family browser is told to
+# reload its policies.
+
+dirs=(/etc/chromium/policies/managed /etc/opt/chrome/policies/managed /etc/opt/edge/policies/managed /etc/brave/policies/managed)
+if [[ -n ${MORPHER_BROWSER_POLICY_DIRS:-} ]]; then # tests
+  mapfile -t dirs <<<"$MORPHER_BROWSER_POLICY_DIRS"
+fi
+
+# chromium.theme holds "r,g,b"
+hex="#1c2027"
+theme=$HOME/.local/state/morpher/current/theme/chromium.theme
+if [[ -f $theme ]]; then
+  rgb=$(<"$theme")
+  if [[ $rgb =~ ^[[:space:]]*([0-9]{1,3})[[:space:]]*,[[:space:]]*([0-9]{1,3})[[:space:]]*,[[:space:]]*([0-9]{1,3})[[:space:]]*$ ]] &&
+    ((10#${BASH_REMATCH[1]} < 256 && 10#${BASH_REMATCH[2]} < 256 && 10#${BASH_REMATCH[3]} < 256)); then
+    printf -v hex '#%02x%02x%02x' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[3]}))"
+  fi
+fi
+
+# nothing to do when every existing policy dir already holds exactly this colour as a
+# root-owned 0644 file (a newly installed browser has no color.json yet, so it gets one)
+want='{"BrowserThemeColor": "'$hex'", "BrowserColorScheme": "device"}'
+any=false
+for d in "${dirs[@]}"; do
+  [[ -d $d && ! -L $d ]] || continue
+  any=true
+  f=$d/color.json
+  [[ -f $f && ! -L $f && $(<"$f") == "$want" && $(stat -c '%U:%G %a' "$f") == "root:root 644" ]] || { any=changed; break; }
+done
+[[ $any == true ]] && exit 0
+
+# keep stdin: in a terminal the writer asks for the sudo password there, not in pkexec
+morpher-theme-set-browser-policy "${hex#\#}" <&0 &
+writer=$!
+
+# which browsers run, from one process-table read
+declare -A running
+args=
+while read -r name rest; do
+  running[$name]=1
+  args+=$rest$'\n'
+done < <(ps -eo comm=,args=)
+chrome=google-chrome-stable
+morpher-cmd-present "$chrome" || chrome=google-chrome
+refresh=()
+for b in chromium:chromium "chrome:$chrome" msedge:microsoft-edge-stable brave:brave; do
+  [[ -n ${running[${b%%:*}]:-} ]] && morpher-cmd-present "${b#*:}" && refresh+=("${b#*:}")
+done
+# Brave Origin runs as plain "brave"; tell it apart by its install path
+[[ $args == *"/opt/brave-origin-bin/"* ]] && morpher-cmd-present brave-origin && refresh+=(brave-origin)
+
+failed=0
+wait "$writer" || failed=1
+pids=()
+for b in "${refresh[@]}"; do
+  "$b" --refresh-platform-policy --no-startup-window &>/dev/null &
+  pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p"; done
+exit "$failed"

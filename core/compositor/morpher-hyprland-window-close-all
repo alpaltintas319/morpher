@@ -1,0 +1,16 @@
+#!/bin/bash
+# morpher:summary=Close every window, then go to workspace 1
+# morpher:args=[--wait]
+# --wait: also wait until their programs have exited (closed window != saved state)
+clients=$(hyprctl clients -j) || exit 1
+if [[ ${1:-} == --wait ]]; then
+  pids=$(jq -r '[.[].pid | select(. > 0)] | unique | join(",")' <<<"$clients")
+  [[ -n $pids ]] && { pidwait --euid "$UID" --pid "$pids" & waiter=$!; }
+fi
+jq -r '.[].address' <<<"$clients" | while read -r address; do
+  hyprctl dispatch "hl.dsp.window.close({ window = \"address:$address\" })" >/dev/null
+done
+hyprctl dispatch 'o.workspaces.focus(1)' &>/dev/null || hyprctl dispatch workspace 1
+# pidwait exits 1 when nothing was left to wait for
+[[ -n ${waiter:-} ]] && { wait "$waiter" || (( $? == 1 )); }
+exit 0

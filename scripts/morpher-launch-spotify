@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Focus Spotify, or start it
+exec morpher-launch-or-focus spotify "uwsm-app -- spotify"

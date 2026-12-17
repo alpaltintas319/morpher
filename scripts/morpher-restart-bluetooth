@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Unblock Bluetooth
+echo -e "Unblocking bluetooth...\n"
+rfkill unblock bluetooth
+rfkill list bluetooth

@@ -1,0 +1,170 @@
+#!/bin/bash
+# morpher:summary=Set and show lightweight desktop notification reminders
+# morpher:args=[-i|--interactive] | <minutes> [message] | show [-j|--json] | clear | cancel <unit> | done <unit> | snooze <unit> [min]
+# morpher:examples=morpher reminder -i | morpher reminder 5 | morpher reminder 30 "Check the oven" | morpher reminder show | morpher reminder show --json | morpher reminder clear
+
+# Each reminder is a transient systemd user timer, morpher-reminder-<N>m-<set at>-<rand>.
+# A custom message waits in $dir/<unit>.message; when the timer fires it becomes <unit>.due,
+# which the notch shows as a time's-up divider until "done".
+
+set -euo pipefail
+
+dir=${XDG_RUNTIME_DIR:-/tmp}/morpher-reminders
+s() { (($1 == 1)) || printf s; }
+
+# 75 -> 1m 15s, 120 -> 2m, 9 -> 9s
+span() {
+  local m=$(($1 / 60)) r=$(($1 % 60))
+  if ((m > 0 && r > 0)); then echo "${m}m ${r}s"; elif ((m > 0)); then echo "${m}m"; else echo "${r}s"; fi
+}
+
+# "<timer unit>\t<fires at, epoch s>" for every timer still to fire
+pending() {
+  local now=$1 timer next
+  while IFS=$'\t' read -r timer next; do
+    [[ -n $timer && -n $next ]] || continue
+    next=$((next / 1000000))
+    ((next > now)) && printf '%s\t%s\n' "$timer" "$next"
+  done < <(systemctl --user list-timers --all --output=json "morpher-reminder-*.timer" 2>/dev/null | jq -r '.[] | [.unit, .next] | @tsv')
+}
+
+refresh() {
+  morpher-shell -q core.indicators refresh >/dev/null 2>&1 || true
+  morpher-shell -q activity.reminders refresh >/dev/null 2>&1 || true
+}
+
+schedule() { # seconds message custom-message
+  local unit=morpher-reminder-$((($1 + 59) / 60))m-$(date +%s)-$RANDOM
+  mkdir -p "$dir"
+  [[ -n $3 ]] && printf "%s" "$3" >"$dir/$unit.message"
+  systemd-run --user --quiet --collect --on-active="$1s" --unit="$unit" \
+    bash -c 'printf "%s" "$1" >"$2.due"; rm -f "$2.message"; morpher-shell -q core.indicators refresh >/dev/null 2>&1 || true; morpher-shell -q activity.reminders refresh >/dev/null 2>&1 || true' bash "$2" "$dir/$unit"
+}
+
+check_unit() { [[ ${1:-} =~ ^morpher-reminder-[0-9]+m-[0-9]+(-[0-9]+)?$ ]] || { echo "bad unit" >&2; exit 1; }; }
+
+# a pending one moves N min later; a due one comes back in N min
+snooze() {
+  local unit=$1 add=$2 message= seconds next
+  check_unit "$unit"
+  [[ $add =~ ^[0-9]+$ ]] || add=5
+  if [[ -f $dir/$unit.due ]]; then
+    message=$(<"$dir/$unit.due")
+    seconds=$((add * 60))
+    rm -f "$dir/$unit.due"
+  else
+    next=$(systemctl --user list-timers --all --output=json "$unit.timer" 2>/dev/null | jq -r '.[0].next // empty')
+    [[ -n $next ]] || { echo "no such reminder" >&2; exit 1; }
+    seconds=$((next / 1000000 - $(date +%s) + add * 60))
+    [[ -f $dir/$unit.message ]] && message=$(<"$dir/$unit.message")
+    message=${message:-Reminder}
+    systemctl --user stop "$unit.timer" 2>/dev/null || true
+    rm -f "$dir/$unit.message"
+  fi
+  schedule "$seconds" "$message" "$message"
+  refresh
+}
+
+# a timer's label: its message, else "<N>-min reminder"
+label_of() {
+  local unit=$1 minutes=${1#morpher-reminder-}
+  minutes=${minutes%%m-*}
+  if [[ -f $dir/$unit.message ]]; then cat "$dir/$unit.message"; else echo "$minutes-min reminder"; fi
+}
+
+show() {
+  local now timer next body=
+  now=$(date +%s)
+  while IFS=$'\t' read -r timer next; do
+    body+="$(label_of "${timer%.timer}") in $(span $((next - now))) ($(date -d "@$next" +%-H:%M))"$'\n'
+  done < <(pending "$now")
+  body=${body%$'\n'}
+  morpher-notification-send -g 󰢌 "Upcoming reminders" "${body:-No outstanding reminders}"
+}
+
+show_json() {
+  local now timer next unit rest minutes set_at message items=() due=() f
+  now=$(date +%s)
+  while IFS=$'\t' read -r timer next; do
+    unit=${timer%.timer}
+    rest=${unit#morpher-reminder-}
+    minutes=${rest%%m-*}
+    [[ $minutes =~ ^[0-9]+$ ]] || minutes=0
+    set_at=${rest#*m-}
+    set_at=${set_at%%-*}
+    [[ $set_at =~ ^[0-9]+$ ]] || set_at=$now
+    message=
+    [[ -f $dir/$unit.message ]] && message=$(<"$dir/$unit.message")
+    items+=("$(jq -cn --arg unit "$unit" --arg timer "$timer" --arg message "$message" \
+      --arg label "${message:-$minutes-min reminder}" --arg remaining "$(span $((next - now)))" \
+      --arg atTime "$(date -d "@$next" +%-H:%M)" --argjson minutes "$minutes" --argjson at "$next" \
+      --argjson remainingSeconds $((next - now)) --argjson total $((next - set_at)) \
+      '{unit:$unit,timer:$timer,minutes:$minutes,message:$message,label:$label,remaining:$remaining,remainingSeconds:$remainingSeconds,at:$at,atTime:$atTime,total:$total}')")
+  done < <(pending "$now")
+  # fired ones waiting for "done"
+  for f in "$dir"/morpher-reminder-*.due; do
+    [[ -f $f ]] || continue
+    due+=("$(jq -cn --arg unit "$(basename "$f" .due)" --arg message "$(<"$f")" --argjson at "$(stat -c %Y "$f")" '{unit:$unit,message:$message,at:$at}')")
+  done
+  local n=${#items[@]} tip="Set Reminder"
+  ((n > 0)) && tip="$n reminder$(s "$n")"
+  printf '%s\n' ${items[@]+"${items[@]}"} | jq -cs --argjson count "$n" --arg tooltip "$tip" \
+    --argjson due "$(printf '%s\n' ${due[@]+"${due[@]}"} | jq -cs .)" \
+    '{count:$count,active:($count > 0),tooltip:$tooltip,reminders:map(select(. != null)),due:$due}'
+}
+
+clear_all() {
+  local units
+  units=$(systemctl --user list-timers --all --no-legend --no-pager "morpher-reminder-*.timer" 2>/dev/null | awk '{ print $(NF - 1), $NF }')
+  [[ -z $units ]] || xargs -r systemctl --user stop <<<"$units" || true
+  rm -f "$dir"/morpher-reminder-*.message "$dir"/morpher-reminder-*.due 2>/dev/null || true
+  refresh
+  morpher-notification-send -g 󰢌 "All reminders have been cleared"
+}
+
+usage() {
+  echo "Usage: morpher-reminder [-i|--interactive]"
+  echo "       morpher-reminder <minutes> [message]"
+  echo "       morpher-reminder show [-j|--json]"
+  echo "       morpher-reminder clear"
+}
+
+case ${1:-} in
+  -i | --interactive) morpher-shell -q activity.reminders remind; exit 0 ;; # the input lives in the notch
+  show | list)
+    case ${2:-} in
+      -j | --json) show_json ;;
+      "") show ;;
+      *) usage; exit 1 ;;
+    esac
+    exit 0 ;;
+  clear) clear_all; exit 0 ;;
+  cancel)
+    check_unit "${2:-}"
+    systemctl --user stop "$2.timer" 2>/dev/null || true
+    rm -f "$dir/$2.message"
+    refresh; exit 0 ;;
+  done)
+    check_unit "${2:-}"
+    rm -f "$dir/$2.due"
+    refresh; exit 0 ;;
+  snooze) snooze "${2:-}" "${3:-5}"; exit 0 ;;
+esac
+
+minutes=${1:-}
+shift || true
+custom="$*"
+if [[ ! $minutes =~ ^[0-9]+$ ]] || ((minutes == 0)); then
+  usage
+  exit 1
+fi
+message=${custom:-"Your $minutes minute$(s "$minutes") $( ((minutes == 1)) && echo is || echo are) up"}
+schedule $((minutes * 60)) "$message" "$custom"
+refresh
+# short ones show in the notch at once (a notification would cover the slide-in);
+# longer ones would give no feedback until they're 30 min away
+if ((minutes > 30)); then
+  title="Reminder set for $minutes minute$(s "$minutes")"
+  [[ -n $custom ]] && title="$custom in $minutes minute$(s "$minutes")"
+  morpher-notification-send -g 󰢌 "$title" "You'll be reminded at $(date -d "+$minutes minutes" +%H:%M)"
+fi

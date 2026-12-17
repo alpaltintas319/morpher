@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Run a command in a floating terminal, Done/Failed after (not after Ctrl+C)
+source morpher-restart-gum
+exec setsid uwsm-app -- xdg-terminal-exec --app-id=org.morpher.terminal --title=Morpher -e bash -c \
+  "clear; $*; code=\$?; if (( code != 130 )); then morpher-show-done \$code; fi"

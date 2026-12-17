@@ -1,0 +1,141 @@
+#!/bin/bash
+# morpher:summary=Apply clamshell display state to Hyprland monitors
+# morpher:hidden=true
+# Lid shut + an external monitor on -> the laptop panel is turned off (a toggle flag);
+# otherwise it is turned back on at the scale/position monitors.lua gives it.
+
+dir=$HOME/.local/state/morpher/toggles/hypr
+clamshell_flag=$dir/internal-monitor-clamshell.lua
+manual_flag=$dir/internal-monitor-disable.lua
+scale_state=$dir/internal-monitor-scale
+config=$HOME/.config/hypr/monitors.lua
+
+internal=$(morpher-hyprland-monitor-laptop)
+# the name goes into generated Lua and hyprctl eval: only a plain connector name may pass
+if [[ -n $internal && ! $internal =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "Refusing unsafe internal monitor name" >&2
+  exit 1
+fi
+
+is_scale() { [[ $1 =~ ^[0-9]+([.][0-9]+)?$ ]]; }
+same_scale() { is_scale "$1" && is_scale "$2" && awk -v a="$1" -v b="$2" 'BEGIN { d = a - b; exit !((d < 0 ? -d : d) < 0.001) }'; }
+
+# ---- reading monitors.lua ----
+
+# value of `local <name> = <lone scalar>` (an expression like `1080 / 720` stays unresolved)
+lua_local() {
+  local value
+  [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*$ && -f $config ]] || return 0
+  value=$(sed -nE 's/^[[:space:]]*local[[:space:]]+'"$1"'[[:space:]]*=[[:space:]]*("[^"]*"|[^"[:space:]]+)[[:space:]]*(--.*)?$/\1/p' "$config" | head -1)
+  [[ $value == \"*\" ]] && value=${value:1:-1}
+  printf '%s\n' "$value"
+}
+
+# a quoted value stands for itself; a bare word may name a local (scale = morpher_monitor_scale)
+lua_scalar() {
+  local resolved
+  if [[ $1 == \"*\" ]]; then
+    printf '%s\n' "${1:1:-1}"
+  else
+    resolved=$(lua_local "$1")
+    printf '%s\n' "${resolved:-$1}"
+  fi
+}
+
+# <key> of the hl.monitor rule for output <name>, comments cut away first; a key must
+# follow a separator (no longer key can stand in) and be a whole value, not an expression
+rule_value() { # output key
+  local value
+  [[ -f $config ]] || { lua_scalar ""; return; }
+  value=$(sed -E -e 's/--\[\[[^]]*\]\]//g' -e 's/--.*$//' "$config" |
+    sed -nE '/^[[:space:]]*hl\.monitor\(\{.*output[[:space:]]*=[[:space:]]*"'"$1"'"/s/.*[{,;[:space:]]'"$2"'[[:space:]]*=[[:space:]]*("[^"]*"|[^,;}[:space:]]+)[[:space:]]*([,;}].*)?$/\1/p' | head -1)
+  lua_scalar "$value"
+}
+
+# the panel's own rule settles it (even unusable); else the catch-all rule; else Morpher's knob
+configured_scale() {
+  local scale=
+  [[ -n $internal ]] && scale=$(rule_value "$internal" scale)
+  [[ -n $scale ]] || scale=$(rule_value "" scale)
+  [[ -n $scale ]] || scale=$(lua_local morpher_monitor_scale)
+  printf '%s\n' "$scale"
+}
+
+# a usable configured scale, else the one remembered when the panel went off, else 2
+wanted_scale() {
+  local scale=$1
+  is_scale "$scale" && { echo "$scale"; return; }
+  [[ -f $scale_state ]] && scale=$(<"$scale_state") && is_scale "$scale" && { echo "$scale"; return; }
+  echo 2
+}
+
+# ---- the live state ----
+
+live_scale() {
+  [[ -n $internal ]] || return 0
+  hyprctl monitors all -j | jq -r --arg internal "$internal" '.[] | select(.name == $internal and .disabled != true) | .scale' | head -1
+}
+
+# somewhere else to run (FALLBACK only stands in once nothing is left)
+other_output_on() {
+  hyprctl monitors all -j | jq -e --arg internal "$internal" 'any(.[]; .name != $internal and .name != "FALLBACK" and .disabled == false)' >/dev/null 2>&1
+}
+
+dpms() { [[ -z $internal ]] || hyprctl dispatch "hl.dsp.dpms({ action = \"$1\", monitor = \"$internal\" })" >/dev/null 2>&1 || true; }
+
+enable_output() { # scale
+  local position enable=
+  position=$([[ -n $internal ]] && rule_value "$internal" position)
+  [[ $position =~ ^[-[:alnum:]_.+]+$ ]] || position=auto
+  # A panel turned off from the Display panel is a runtime rule (disabled = true, no flag)
+  # that this update leaves alone, unless nothing external is plugged in and nothing else
+  # is on: that is the unplug this recovers from. Reached every 2 s by the docked poll.
+  morpher-hw-external-monitors || other_output_on || enable="disabled = false, "
+  hyprctl eval "hl.monitor({ output = \"$internal\", ${enable}mode = \"preferred\", position = \"$position\", scale = $1 })" >/dev/null 2>&1 || true
+}
+
+# A config without a number ("auto", or a Lua expression) leaves the scale to Hyprland:
+# whatever it chose for the panel is right, and correcting it would flap on every wake.
+sync_scale() {
+  [[ -n $internal ]] || return 0
+  local configured live want
+  configured=$(configured_scale)
+  live=$(live_scale)
+  ! is_scale "$configured" && is_scale "$live" && return 0
+  want=$(wanted_scale "$configured")
+  same_scale "$live" "$want" || enable_output "$want"
+}
+
+panel_on() {
+  local changed=0
+  if [[ -f $clamshell_flag ]]; then
+    rm -f "$clamshell_flag"
+    changed=1
+    morpher-restart-hyprctl
+  fi
+  [[ -f $manual_flag ]] && morpher-hyprland-monitor-external-active && return 0
+  sync_scale
+  if ((changed)); then dpms enable; fi
+}
+
+panel_off() {
+  [[ -n $internal ]] || exit 0
+  [[ -f $manual_flag ]] && return 0
+  mkdir -p "$dir"
+  local scale rule
+  scale=$(live_scale)
+  is_scale "$scale" && printf '%s\n' "$scale" >"$scale_state"
+  rule="hl.monitor({ output = \"$internal\", disabled = true })"
+  if [[ ! -f $clamshell_flag || $(<"$clamshell_flag") != "$rule" ]]; then
+    printf '%s\n' "$rule" >"$clamshell_flag"
+    morpher-restart-hyprctl
+  fi
+}
+
+morpher-hyprland-monitor-internal recover >/dev/null 2>&1 || true
+morpher-hyprland-monitor-internal-mirror recover >/dev/null 2>&1 || true
+if morpher-hw-clamshell && morpher-hyprland-monitor-external-active; then
+  panel_off
+else
+  panel_on
+fi

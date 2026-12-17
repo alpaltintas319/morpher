@@ -1,0 +1,8 @@
+#!/bin/bash
+# morpher:summary=Mute or unmute the microphone and show it on the OSD
+wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle >/dev/null
+if wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED; then
+  morpher-osd -i microphone-muted -m "Microphone muted"
+else
+  morpher-osd -i microphone -m "Microphone on"
+fi

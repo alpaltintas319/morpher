@@ -1,0 +1,54 @@
+#!/bin/bash
+# morpher:summary=Open the Morpher theme switcher
+# One preview per theme (its preview.* file, else its first wallpaper) linked into a
+# cache dir, shown by the image picker. The links are rebuilt only when a theme folder's mtime changes.
+# --print-rows: let the picker print its rows instead of opening.
+
+rows=()
+[[ $1 == --print-rows ]] && { rows=(--print-rows); shift; }
+user=$HOME/.config/morpher/settings/themes
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/morpher/theme-selector
+previews=$cache/previews
+mkdir -p "$previews"
+media='png jpg jpeg webp gif bmp mp4 m4v mov webm mkv avi'
+
+preview_of() {
+  local e p
+  for e in $media; do
+    p=$(find -L "$1" -maxdepth 1 -type f -iname "preview.$e" -print -quit 2>/dev/null)
+    [[ -n $p ]] && { echo "$p"; return; }
+  done
+  find -L "$1/backgrounds" "$HOME/.config/morpher/settings/wallpapers/${1##*/}" -maxdepth 1 -type f \
+    \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \
+    -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \) \
+    -print 2>/dev/null | sort | head -n 1
+}
+link() { # theme preview
+  local e=${2##*.}
+  e=${e,,}
+  [[ -n $2 && ! -e $previews/$1.$e ]] && ln -s "$2" "$previews/$1.$e"
+}
+
+sig="v2"$'\n'
+for d in "$user"; do
+  [[ -d $d ]] || continue
+  sig+="$d:$(stat -Lc %Y "$d")"$'\n'
+  while IFS= read -r -d '' t; do sig+="$t:$(stat -Lc %Y "$t")"$'\n'; done \
+    < <(find -L "$d" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -print0 2>/dev/null | sort -z)
+done
+if ! cmp -s "$cache/fast-signature" <(printf '%s' "$sig"); then
+  rm -rf "$previews"
+  mkdir -p "$previews"
+  while IFS= read -r t; do
+    p=$(preview_of "$t")
+    link "${t##*/}" "$p"
+  done < <(find -L "$user" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -print 2>/dev/null | sort)
+  printf '%s' "$sig" >"$cache/fast-signature"
+fi
+
+current=$(cat "$HOME/.local/state/morpher/current/theme.name" 2>/dev/null)
+selected=
+for e in $media; do
+  [[ -e $previews/$current.$e ]] && { selected=$previews/$current.$e; break; }
+done
+exec morpher-menu-images --print-name --show-labels --filterable --lazy-thumbnails --selected "$selected" "${rows[@]}" "$previews"

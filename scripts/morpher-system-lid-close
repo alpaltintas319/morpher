@@ -1,0 +1,12 @@
+#!/bin/bash
+# morpher:summary=Lock and reconcile displays when the laptop lid closes
+# morpher:group=system
+# morpher:hidden=true
+# Lock the moment the lid shuts, not at PrepareForSleep: logind's delay inhibitor is a
+# timer, so the head start keeps the lock off the critical path (sleep-lock then finds
+# it secure). A docked close (external display on) is clamshell mode: no lock.
+
+if morpher-hw-laptop-closed && ! morpher-hw-external-monitors; then
+  morpher-system-lock >/dev/null 2>&1
+fi
+morpher-hyprland-monitor-clamshell

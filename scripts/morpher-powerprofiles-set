@@ -1,0 +1,29 @@
+#!/bin/bash
+# morpher:summary=Set the power profile, remembered separately for AC and battery
+# morpher:args=[autodetect|ac|battery] [power-saver|balanced|performance]
+usage() { echo "Usage: morpher-powerprofiles-set [autodetect|ac|battery] [power-saver|balanced|performance]" >&2; exit 1; }
+(( $# <= 2 )) || usage
+source=${1:-autodetect} wanted=${2:-}
+case $source in
+  # same signal as the shell (UPower OnBattery), so both remember under the same key
+  autodetect) [[ $(busctl get-property org.freedesktop.UPower /org/freedesktop/UPower org.freedesktop.UPower OnBattery 2>/dev/null) == "b true" ]] && source=battery || source=ac ;;
+  ac | battery) ;;
+  *) usage ;;
+esac
+mapfile -t profiles < <(morpher-powerprofiles-list)
+available() { [[ " ${profiles[*]} " == *" $1 "* ]]; }
+memory=${XDG_STATE_HOME:-$HOME/.local/state}/morpher/powerprofiles/$source
+if [[ -n $wanted ]]; then
+  available "$wanted" || { echo "Power profile is not available: $wanted" >&2; exit 1; }
+  profile=$wanted
+elif [[ -r $memory ]]; then
+  profile=$(<"$memory")
+fi
+# nothing remembered (or gone): performance on AC when there is one, else balanced
+if [[ -z ${profile:-} ]] || ! available "$profile"; then
+  [[ $source == ac ]] && available performance && profile=performance || profile=balanced
+fi
+powerprofilesctl set "$profile" || exit
+morpher-shell -q battery refreshPowerProfile &>/dev/null
+[[ -n $wanted ]] && mkdir -p "${memory%/*}" && echo "$wanted" >"$memory"
+exit 0

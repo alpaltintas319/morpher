@@ -1,0 +1,35 @@
+#!/bin/bash
+# morpher:summary=Set the monospace font for fontconfig, the shell and Ghostty
+# morpher:args=<font-name>
+case ${1:-} in
+  -h | --help) echo "Usage: morpher-font-set <font-name>"; exit 0 ;;
+  "") echo "Usage: morpher-font-set <font-name>" >&2; exit 1 ;;
+esac
+font=$1
+fc-list | grep -Fqi -- "$font" || { echo "Font '$font' not found."; exit 1; }
+
+if [[ -f ~/.config/ghostty/config ]]; then
+  sed -i "s/font-family = \".*\"/font-family = \"$font\"/g" ~/.config/ghostty/config
+  pkill -SIGUSR2 ghostty
+fi
+
+# fontconfig decides "monospace" for everything else (shell, Qt apps);
+# prepend_first puts this font ahead of the package default's choice
+mkdir -p ~/.config/fontconfig
+cat >~/.config/fontconfig/fonts.conf <<XML
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <match target="pattern">
+    <test name="family" qual="any">
+      <string>monospace</string>
+    </test>
+    <edit name="family" mode="prepend_first" binding="strong">
+      <string>$font</string>
+    </edit>
+  </match>
+</fontconfig>
+XML
+morpher-shell-restart
+pgrep -x ghostty >/dev/null && morpher-notification-send -g  "You must restart Ghostty to see font change"
+morpher-hook font-set "$font"

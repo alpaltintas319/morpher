@@ -1,0 +1,39 @@
+#!/bin/bash
+# morpher:summary=Change the keyboard backlight; off/restore remember the level across idle
+# morpher:args=[--no-osd] [up|down|cycle|off|restore]
+osd=1
+[[ $1 == --no-osd ]] && { osd=0; shift; }
+action=${1:-up}
+device=
+for led in /sys/class/leds/*kbd_backlight*; do [[ -e $led ]] && { device=${led##*/}; break; }; done
+[[ -n $device ]] || { echo "No keyboard backlight device found" >&2; exit 1; }
+saved=${XDG_RUNTIME_DIR:-/tmp}/morpher-brightness-keyboard-$device
+
+case $action in
+  off | restore)
+    exec {lock}>"$saved.lock" && flock "$lock" || exit 1
+    if [[ $action == off ]]; then
+      # keep the first saved level if off runs twice
+      if [[ ! -s $saved ]]; then
+        level=$(brightnessctl -d "$device" get)
+        [[ $level =~ ^[0-9]+$ ]] && { echo "$level" >"$saved" || rm -f "$saved"; }
+      fi
+      [[ -s $saved ]] && brightnessctl -d "$device" set 0 >/dev/null
+    elif [[ -f $saved ]]; then
+      level=$(<"$saved")
+      if [[ ! $level =~ ^[0-9]+$ ]] || brightnessctl -d "$device" set "$level" >/dev/null; then rm -f "$saved"; fi
+    fi
+    exit 0 ;;
+esac
+
+max=$(brightnessctl -d "$device" max)
+now=$(brightnessctl -d "$device" get)
+step=$(( max / 10 )); (( step < 1 )) && step=1
+case $action in
+  cycle) next=$(( now + step )); (( next > max )) && next=0 ;;
+  up) next=$(( now + step )); (( next > max )) && next=$max ;;
+  *) next=$(( now - step )); (( next < 0 )) && next=0 ;;
+esac
+brightnessctl -d "$device" set "$next" >/dev/null
+(( osd )) && morpher-osd -i keyboard -p $(( next * 100 / max ))
+exit 0

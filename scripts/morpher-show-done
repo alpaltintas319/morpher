@@ -1,0 +1,13 @@
+#!/bin/bash
+# morpher:summary=End a terminal task: show Done or Failed and wait for a key
+# morpher:args=[exit-code]
+code=${1:-0}
+: 2>/dev/null <>/dev/tty || exit 0          # no terminal to talk to
+while read -rsn 1 -t 0.1 _ </dev/tty; do :; done   # drop keys typed during the task
+if (( code == 0 )); then
+  printf '\n\033[32m● \033[0mDone! Press any key to close...' >/dev/tty
+else
+  printf '\n\033[31m● \033[0mFailed (exit code %s)! Press any key to close...' "$code" >/dev/tty
+fi
+read -rsn 1 </dev/tty
+echo >/dev/tty

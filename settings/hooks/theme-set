@@ -1,0 +1,48 @@
+#!/bin/bash
+# Regenerates the Spicetify MorpherAuto theme from the just-rendered Morpher
+# theme template (~/.config/morpher/settings/themed/color.ini.tpl) and reapplies
+# Spicetify to Spotify. Called by morpher-hook after morpher-theme-set has
+# already rendered templates into ~/.local/state/morpher/current/theme/.
+
+RENDERED_COLOR_INI="$HOME/.local/state/morpher/current/theme/color.ini"
+SPICETIFY_DIR="$HOME/.config/spicetify/Themes/MorpherAuto"
+SPICETIFY_BIN="$HOME/.spicetify/spicetify"
+
+if [ ! -f "$RENDERED_COLOR_INI" ]; then
+    echo "theme-set: $RENDERED_COLOR_INI missing, skipping Spicetify update" >&2
+    exit 0
+fi
+
+mkdir -p "$SPICETIFY_DIR"
+cp "$RENDERED_COLOR_INI" "$SPICETIFY_DIR/color.ini"
+
+# Re-crops+blurs the new wallpaper behind Spotify's current window position
+# into user.css as a data: URI (see the script's own header for why it has
+# to be inlined rather than a separate file) and re-tints it to the new
+# theme's background color. Only makes sense while Spotify is actually
+# open -- hyprctl just won't find its window otherwise, which the script
+# already handles by skipping quietly.
+# Errors go to the journal instead of /dev/null so a broken run is visible
+# (a hidden PIL import error left the blur stale once already).
+"$HOME/.local/bin/morpher-spotify-glass-bg" 2>&1 | systemd-cat -t morpher-spotify-glass-bg
+
+"$SPICETIFY_BIN" config current_theme MorpherAuto
+"$SPICETIFY_BIN" config color_scheme Base
+
+# Theme switch = new colors + user.css only -> `refresh` (0.2 s) is enough;
+# full `apply` (2+ s) is only needed after a Spotify update (pacman hook does that).
+"$SPICETIFY_BIN" refresh -n 2>&1 | systemd-cat -t spicetify-theme-set
+
+# Restart a running Spotify so it loads the new theme; wait for the old
+# process to exit instead of fixed sleeps.
+if pgrep -x spotify > /dev/null 2>&1; then
+    pkill -x spotify
+    for _ in $(seq 1 30); do pgrep -x spotify > /dev/null || break; sleep 0.1; done
+    setsid spotify > /dev/null 2>&1 < /dev/null &
+fi
+
+# A theme switch should land on that theme's own stock wallpaper (already
+# handled by morpher-theme-set itself) rather than keep showing whatever
+# animated wallpaper was manually picked for the previous theme.
+pkill -9 -x mpvpaper 2>/dev/null
+rm -f "$HOME/.local/state/morpher/current/background-video"

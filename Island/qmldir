@@ -1,0 +1,31 @@
+singleton IslandStyle 1.0 style/IslandStyle.qml
+singleton ThemeColors 1.0 style/ThemeColors.qml
+Breath 1.0 motion/Breath.qml
+IslandFade 1.0 motion/IslandFade.qml
+IslandPop 1.0 motion/IslandPop.qml
+IslandSpring 1.0 motion/IslandSpring.qml
+WheelSpring 1.0 motion/WheelSpring.qml
+EdgeLine 1.0 shape/EdgeLine.qml
+Glow 1.0 shape/Glow.qml
+Island 1.0 shape/Island.qml
+GradientRing 1.0 shape/GradientRing.qml
+NotchShape 1.0 shape/NotchShape.qml
+Ring 1.0 parts/Ring.qml
+SubChoices 1.0 parts/SubChoices.qml
+SubDetail 1.0 parts/SubDetail.qml
+SubHeader 1.0 parts/SubHeader.qml
+SubIcon 1.0 parts/SubIcon.qml
+SubIconRow 1.0 parts/SubIconRow.qml
+SubLayout 1.0 parts/SubLayout.qml
+SubSlider 1.0 parts/SubSlider.qml
+SubWheel 1.0 parts/SubWheel.qml
+Activity 1.0 parts/Activity.qml
+Card 1.0 parts/Card.qml
+ActivityData 1.0 parts/ActivityData.qml
+HostedCard 1.0 parts/HostedCard.qml
+SubConfirm 1.0 parts/SubConfirm.qml
+Panel 1.0 parts/Panel.qml
+IconButton 1.0 parts/IconButton.qml
+SubButton 1.0 parts/SubButton.qml
+InkGlyph 1.0 parts/InkGlyph.qml
+WallpaperImage 1.0 parts/WallpaperImage.qml

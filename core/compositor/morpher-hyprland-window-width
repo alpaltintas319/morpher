@@ -1,0 +1,50 @@
+#!/bin/bash
+# morpher:summary=Save or restore the focused window's width (per app and workspace)
+# morpher:args=<save|restore>
+[[ ${1:-} == save || ${1:-} == restore ]] || { echo "Usage: morpher-hyprland-window-width save|restore" >&2; exit 1; }
+active=$(hyprctl activewindow -j 2>/dev/null)
+app=$(jq -r '[.class, .initialClass, .title] | map(select(. != null and . != "")) | first // empty' <<<"$active")
+workspace=$(jq -r '.workspace.id // .workspace.name // empty' <<<"$active")
+[[ -n $app && -n $workspace ]] || exit 1
+dir=~/.local/state/morpher/windows
+name=workspace-$workspace-$app; name=${name//\//_}; name=${name//$'\n'/_}
+file=$dir/$name.width
+if [[ $1 == save ]]; then
+  width=$(jq -er '.size[0]' <<<"$active") || exit
+  mkdir -p "$dir"
+  tmp=$(mktemp "$dir/.width.XXXXXX") && echo "$width" >"$tmp" && mv "$tmp" "$file" || exit
+  morpher-notification-send -g  "Saved width for $app on workspace $workspace" "Restore using Super + Home on this workspace." || exit
+  echo "Saved width for $app on workspace $workspace"
+  exit 0
+fi
+[[ -f $file ]] || { morpher-notification-send -g  "No saved width found for $app on workspace $workspace" "Use Super + Alt + Home to save one for this workspace."; exit 1; }
+width=$(<"$file")
+address=$(jq -r '.address // empty' <<<"$active")
+[[ $width =~ ^[0-9]+$ && -n $address ]] || exit 1
+w="address:$address"
+current() { hyprctl clients -j | jq -er --arg a "$address" '.[] | select(.address == $a) | .size[0]'; }
+grow() { hyprctl dispatch "hl.dsp.window.resize({ window = \"$w\", x = $1, y = 0, relative = true })" &>/dev/null ||
+  hyprctl dispatch resizeactive "$1" 0 "$w" >/dev/null; }
+now=$(current) || exit
+(( now == width )) && exit 0
+# a tiled window may grow when its neighbour's edge moves the "wrong" way, so
+# first nudge 10px to learn which sign of delta widens it
+direction=
+for probe in 10 -10; do
+  grow $probe
+  next=$(current) || exit
+  if (( next != now )); then
+    (( (next - now) * probe > 0 )) && direction=1 || direction=-1
+    now=$next
+    break
+  fi
+done
+[[ -n $direction ]] || exit 1
+for _ in {1..6}; do
+  (( width == now )) && break
+  grow $(( (width - now) * direction ))
+  next=$(current) || exit
+  (( next == now )) && break
+  now=$next
+done
+exit 0

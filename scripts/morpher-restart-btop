@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Make running btop reload its config (theme switches)
+# pkill exits 1 when no btop runs: fine
+pkill -SIGUSR2 -x btop
+(( $? <= 1 ))

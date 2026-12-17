@@ -1,0 +1,10 @@
+#!/bin/bash
+# morpher:summary=Exit 0 when a session lock is held but no other locker is alive to own it
+# morpher:args=<own-pid>
+# morpher:hidden=true
+# Any client may take over a held lock, so a shell must not grab one another
+# locker (quickshell/hyprlock) still shows. 1 = not locked, 2 = undetermined
+# (another locker runs; the caller asks again later).
+morpher-hyprland-session-locked || exit
+pgrep -u "$UID" -x 'quickshell|qs|hyprlock' | grep -qvxF "$1" && exit 2
+exit 0

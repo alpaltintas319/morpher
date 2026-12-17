@@ -1,0 +1,6 @@
+#!/bin/bash
+# morpher:summary=Open a terminal in the focused terminal's folder
+# morpher:args=[--pid=<terminal-pid>] [terminal args...]
+pid=
+[[ ${1:-} == --pid=* ]] && { pid=${1#--pid=}; shift; }
+exec setsid uwsm-app -- xdg-terminal-exec --dir="$(morpher-cmd-terminal-cwd "$pid")" "$@"

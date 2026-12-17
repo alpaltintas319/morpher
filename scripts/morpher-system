@@ -1,0 +1,50 @@
+#!/bin/bash
+# morpher:summary=Log out, reboot, or shut down after closing applications
+# morpher:args=<logout|reboot|shutdown>
+# morpher:examples=morpher system logout | morpher system reboot | morpher system shutdown
+# morpher:aliases=morpher logout | morpher reboot | morpher shutdown
+# Re-runs itself in a transient user unit (so closing the asking terminal can't stop
+# it), shows the OSD, closes the windows (2 s max) and then acts. A shutdown also
+# blocks lid/sleep handling meanwhile (lid handling ignores the softer inhibitors).
+
+usage="Usage: morpher-system <logout|reboot|shutdown>"
+for a; do [[ $a == -h || $a == --help ]] && { echo "$usage"; exit 0; }; done
+(($# <= 2)) || { echo "$usage" >&2; exit 2; }
+action=${1:-}
+case $action in
+  logout) cmd=(uwsm stop) message="Logging out" title="Logout failed" what=logout ;;
+  reboot) cmd=(systemctl reboot --no-wall) message="Rebooting" title="Reboot failed" what=reboot ;;
+  shutdown) cmd=(systemctl poweroff --no-wall) message="Shutting down" title="Shutdown failed" what=shutdown ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac
+
+leave() {
+  morpher-osd -i "$action" -m "$message" -d 5000
+  [[ $action != logout ]] && morpher-state clear re*-required
+  timeout 2s morpher-hyprland-window-close-all --wait
+  "${cmd[@]}"
+}
+
+case ${2:-} in
+  --inhibited) leave ;;
+  --execute)
+    if [[ $action == shutdown ]]; then
+      systemd-inhibit --what=sleep:idle:handle-lid-switch --who=Morpher --why="Shutdown in progress" --mode=block \
+        "$0" "$action" --inhibited
+    else
+      leave
+    fi
+    rc=$?
+    if ((rc)); then
+      morpher-notification-send -u critical "$title" "Could not complete $what. Please try again."
+      exit "$rc"
+    fi
+    ;;
+  "")
+    mapfile -t compositor_env < <(morpher-compositor env)
+    systemd-run --user --collect --quiet --property=Type=exec --property=RuntimeMaxSec=30s \
+      --setenv=PATH "${compositor_env[@]/#/--setenv=}" --setenv=MORPHER_PATH \
+      "$0" "$action" --execute
+    ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac

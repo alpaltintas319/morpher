@@ -1,0 +1,7 @@
+#!/bin/bash
+# morpher:summary=List the power profiles (power-saver first)
+# morpher:args=[--active-state]
+# --active-state adds a tab and 1/0 for the active one
+[[ -z ${1:-} || $1 == --active-state ]] || { echo "Usage: morpher-powerprofiles-list [--active-state]" >&2; exit 1; }
+powerprofilesctl list 2>/dev/null | awk -v state="${1:+1}" '/^\s*[* ]\s*[a-zA-Z0-9-]+:$/ {
+  on = $1 == "*"; gsub(/^[*[:space:]]+|:$/, ""); print $0 (state ? "\t" on : "") }' | tac

@@ -1,0 +1,50 @@
+if command -v eza &>/dev/null; then
+  alias ls='eza -lh --group-directories-first --icons=auto'
+  alias lsa='ls -a'
+  alias lt='eza --tree --level=2 --long --icons --git'
+  alias lta='lt -a'
+fi
+
+alias ff="fzf --preview 'bat --style=numbers --color=always {}'"
+alias eff='$EDITOR "$(ff)"'
+sff() {
+  (( $# )) || { echo "Usage: sff <destination> (e.g. sff host:/tmp/)"; return 1; }
+  local file
+  file=$(find . -type f -printf '%T@\t%p\n' | sort -rn | cut -f2- | ff) && [[ -n $file ]] && scp "$file" "$1"
+}
+
+if command -v zoxide &>/dev/null; then
+  alias cd="zd"
+  zd() {
+    if (( $# == 0 )); then builtin cd ~ || return
+    elif [[ -d $1 ]]; then builtin cd "$1" || return
+    else
+      z "$@" || { echo "Error: Directory not found"; return 1; }
+      printf "\U000F17A9 "; pwd
+    fi
+  }
+fi
+
+open() ( xdg-open "$@" >/dev/null 2>&1 & )
+
+alias ..='cd ..'
+alias ...='cd ../..'
+alias ....='cd ../../..'
+
+alias a='morpher-agent --inline'
+alias cx='printf "\033[2J\033[3J\033[H" && claude --permission-mode auto'
+alias cy='codex --approve-for-me'
+alias d='docker'
+alias r='rails'
+alias t='tmux attach || tmux new -s Work'
+alias h='herdr'
+alias mup='MISE_MINIMUM_RELEASE_AGE=0 mise up'
+n() { if (( $# == 0 )); then command nvim .; else command nvim "$@"; fi; }
+
+alias g='git'
+alias gcm='git commit -m'
+alias gcam='git commit -a -m'
+alias gcad='git commit -a --amend'
+
+compress() { tar -czf "${1%/}.tar.gz" "${1%/}"; }
+alias decompress="tar -xzf"

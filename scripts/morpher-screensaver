@@ -1,0 +1,33 @@
+#!/bin/bash
+# morpher:summary=Run the Morpher screensaver using random effects from TTE.
+# Runs inside the screensaver terminal window (class org.morpher.screensaver) that
+# morpher-launch-screensaver opens on each monitor. Any key, or losing focus, ends it.
+
+quit() {
+  morpher-compositor cursor-hidden off || true
+  pkill -x ttfx 2>/dev/null
+  pkill -f '[o]rg.morpher.screensaver' 2>/dev/null
+  exit 0
+}
+trap quit SIGINT SIGTERM SIGHUP SIGQUIT
+
+printf '\033]11;rgb:00/00/00\007' # black background
+stty -echo 2>/dev/null            # don't echo the key that stops it into the corner
+morpher-compositor cursor-hidden on
+
+# the pty starts at 80x24 until the compositor sizes the window, and ttfx measures once:
+# wait (up to 2 s) so it doesn't paint an 80x24 canvas into the corner of a fullscreen window
+deadline=$((SECONDS + 2))
+while ((SECONDS < deadline)) && [[ $(stty size 2>/dev/null) == "24 80" ]]; do sleep 0.02; done
+
+tty=$(tty 2>/dev/null)
+while true; do
+  ttfx -i ~/.config/morpher/settings/screensaver.txt \
+    --frame-rate 120 --canvas-width 0 --canvas-height 0 --reuse-canvas --anchor-canvas c --anchor-text c \
+    --random-effect --no-eol --no-restore-cursor &
+  while pgrep -t "${tty#/dev/}" -x ttfx >/dev/null; do
+    if read -n1 -t 1 || ! morpher-compositor active-window | jq -e '.class == "org.morpher.screensaver"' >/dev/null 2>&1; then
+      quit
+    fi
+  done
+done

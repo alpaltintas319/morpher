@@ -1,0 +1,9 @@
+#!/bin/bash
+# morpher:summary=Print the screen's backlight device (the one brightness keys change)
+shopt -s nullglob
+cd /sys/class/backlight 2>/dev/null || exit 1
+# the GPU's own backlight beats the generic ACPI one; the Touch Bar's never counts
+for device in gmux_backlight amdgpu_bl* intel_backlight acpi_video* *; do
+  [[ -e $device && $device != appletb_backlight ]] && { echo "$device"; exit 0; }
+done
+exit 1

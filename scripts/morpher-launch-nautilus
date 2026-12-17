@@ -1,0 +1,3 @@
+#!/bin/bash
+# morpher:summary=Open a new Files (nautilus) window
+exec setsid uwsm-app -- nautilus --new-window "$@"

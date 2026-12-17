@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "idle": {
+    "screensaver": 150,
+    "lock": 300
+  },
+  "bar": {
+    "position": "top",
+    "background": "opaque",
+    "layout": {
+      "left": [
+        {
+          "id": "core.menu"
+        },
+        {
+          "id": "core.workspaces"
+        }
+      ],
+      "centerBegin": [
+        {
+          "id": "core.indicators"
+        }
+      ],
+      "center": [
+        {
+          "id": "core.clock",
+          "format": "dddd HH:mm",
+          "formatAlt": "d MMMM 'W'ww yyyy",
+          "verticalFormat": "HH\n—\nmm"
+        }
+      ],
+      "centerEnd": [
+        {
+          "id": "core.elsewhen"
+        },
+        {
+          "id": "core.weather"
+        },
+        {
+          "id": "core.system-update"
+        }
+      ],
+      "right": [
+        {
+          "id": "core.tray"
+        },
+        {
+          "id": "core.keyboard-layout"
+        },
+        {
+          "id": "core.agents"
+        },
+        {
+          "id": "core.bluetooth"
+        },
+        {
+          "id": "core.network"
+        },
+        {
+          "id": "core.audio"
+        },
+        {
+          "id": "core.monitor"
+        },
+        {
+          "id": "core.power"
+        }
+      ]
+    }
+  },
+  "plugins": [
+    {
+      "id": "morpher.music"
+    },
+    {
+      "id": "morpher.reminders"
+    },
+    {
+      "id": "morpher.privacy"
+    },
+    {
+      "id": "morpher.low-battery"
+    },
+    {
+      "id": "morpher.recording"
+    },
+    {
+      "id": "morpher.phone"
+    },
+    {
+      "id": "morpher.vitals"
+    },
+    {
+      "id": "morpher.update"
+    },
+    {
+      "id": "morpher.shelf"
+    },
+    {
+      "id": "morpher.jobs"
+    }
+  ]
+}

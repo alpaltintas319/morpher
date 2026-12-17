@@ -1,0 +1,29 @@
+#!/bin/bash
+# morpher:summary=Set the current background image or video
+# morpher:args=<path-to-media>
+# morpher:examples=morpher theme bg set ~/Pictures/background.png
+# A still goes to the shell's own background layer (link + IPC) and plays its intro clip
+# (<dir>/intros/<name>.mp4) unless intros or animations are off. A video (mp4/webm/avif)
+# can't be drawn there, so mpvpaper plays it, only while it is the pick.
+
+[[ -n $1 ]] || { echo "Usage: morpher-theme-bg-set <path-to-image-or-video>" >&2; exit 1; }
+bg=$(realpath "$1")
+[[ -f $bg ]] || { echo "File does not exist: $bg" >&2; exit 1; }
+current=$HOME/.local/state/morpher/current
+
+pkill -9 -x mpvpaper 2>/dev/null
+if [[ ${bg,,} =~ \.(mp4|webm|avif)$ ]]; then
+  ln -nsf "$bg" "$current/background-video"
+  setsid mpvpaper -o "no-audio loop video-unscaled=no keepaspect=yes panscan=1.0" eDP-1 "$bg" >/dev/null 2>&1 &
+  exit 0
+fi
+rm -f "$current/background-video"
+ln -nsf "$bg" "$current/background"
+morpher-shell -q background set "$bg" >/dev/null 2>&1
+
+if [[ ! -f $HOME/.local/state/morpher/toggles/background-intros-off ]] &&
+  [[ $(morpher-compositor animations) != false ]]; then
+  intro=$(morpher-theme-bg-boot-intro --resolve-only "$bg" 2>/dev/null)
+  [[ -n $intro ]] && setsid owe intro --start first-frame "$intro" >/dev/null 2>&1 </dev/null &
+fi
+exit 0

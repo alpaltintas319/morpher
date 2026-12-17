@@ -1,0 +1,5 @@
+#!/bin/bash
+# morpher:summary=Open a config file in the editor, with a toast saying which
+[[ -n ${1-} ]] || { echo "usage: morpher-launch-config-editor <path>" >&2; exit 1; }
+morpher-notification-send -u low "Editing config file" "$1"
+exec morpher-launch-editor "$1"

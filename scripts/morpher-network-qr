@@ -1,0 +1,43 @@
+#!/bin/bash
+# morpher:summary=Print the current Wi-Fi as a QR code matrix (rows of 0/1) for the shell
+# morpher:args=[--meta] [interface]
+# --meta first prints "meta<TAB>iface<TAB>security<TAB>name".
+meta=0 iface=
+for arg; do [[ $arg == --meta ]] && meta=1 || iface=$arg; done
+if [[ -z $iface ]]; then
+  # the device the internet goes through if that's Wi-Fi, else any connected Wi-Fi
+  iface=$(ip route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+  [[ -n $iface && -d /sys/class/net/$iface/wireless ]] ||
+    iface=$(LC_ALL=C nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null | awk -F: '$2 == "wifi" && $3 ~ /^connected/ { print $1; exit }')
+fi
+[[ -n $iface ]] || { echo "No active Wi-Fi connection" >&2; exit 1; }
+# the saved secret of the connection active on $iface: key management, WPA
+# key, WEP key (and the name/hidden flag when asked)
+uuid=$(nmcli --get-values GENERAL.CON-UUID device show "$iface" | head -n 1)
+[[ -n $uuid && $uuid != -- ]] || { echo "No active Wi-Fi connection" >&2; exit 1; }
+mapfile -t f < <(nmcli --show-secrets --escape no --get-values \
+  802-11-wireless.ssid,802-11-wireless-security.key-mgmt,802-11-wireless-security.psk,802-11-wireless.hidden,802-11-wireless-security.wep-key0 \
+  connection show uuid "$uuid")
+ssid=${f[0]} mgmt=${f[1]} password=${f[2]} hidden=${f[3]:-no}
+[[ -n $ssid ]] || { echo "Could not read the Wi-Fi name" >&2; exit 1; }
+[[ $mgmt == *eap* || $mgmt == *ieee8021x* ]] && { echo "Enterprise Wi-Fi cannot be shared with a password QR code" >&2; exit 1; }
+if [[ -n $mgmt && $mgmt != none ]]; then
+  [[ -n $password ]] || { echo "Could not read the Wi-Fi password" >&2; exit 1; }
+  security=WPA
+elif [[ -n ${f[4]} ]]; then
+  password=${f[4]} security=WEP
+else
+  security=nopass
+fi
+# the WIFI: QR format escapes \ ; , : with a backslash
+esc() { local v=${1//\\/\\\\}; v=${v//;/\\;}; v=${v//,/\\,}; printf '%s' "${v//:/\\:}"; }
+payload="WIFI:T:$security;S:$(esc "$ssid");P:$(esc "$password");"
+[[ $hidden == yes ]] && payload+="H:true;"
+payload+=";"
+(( meta )) && printf 'meta\t%s\t%s\t%s\n' "$iface" "$security" "$ssid"
+# qrencode's ASCII art uses two characters per module; "#" = dark
+printf '%s' "$payload" | qrencode --type ASCII --margin 4 --output - | while IFS= read -r line; do
+  row=
+  for (( c = 0; c < ${#line}; c += 2 )); do [[ ${line:c:2} == *#* ]] && row+=1 || row+=0; done
+  echo "$row"
+done
